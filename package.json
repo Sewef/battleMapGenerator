@@ -21,12 +21,17 @@
     "@owlbear-rodeo/sdk": "^3.1.0",
     "@types/d3-delaunay": "^6.0.4",
     "d3-delaunay": "^6.0.4",
-    "watch": "^1.0.2"
+    "simplex-noise": "^4.0.3",
+    "watch": "^0.13.0"
   },
   "devDependencies": {
     "@cloudflare/workers-types": "^5.20260731.1",
     "typescript": "^5.8.3",
     "vite": "^7.0.0",
     "wrangler": "^4.117.0"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true,
+    "workerd@1.20261127.1": true
   }
 }

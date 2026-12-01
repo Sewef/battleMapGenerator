@@ -1,3 +1,4 @@
+import { createNoise2D } from "simplex-noise";
 import {
   Terrain,
   tileSurface,
@@ -8,6 +9,7 @@ import {
 } from "../domain/map";
 import { cellDistancesFromWater } from "./obstacles";
 import { interpolatedNoise } from "./pipeline";
+import { seededRandom } from "./random";
 import type { Point, Random } from "./types";
 
 export function paintNaturalWater(
@@ -41,24 +43,38 @@ export function paintLavaBasins(
   random: Random,
 ) {
   if (lavaWeight <= 0) return;
-  const level = .3 + lavaWeight * .09 + (random() - .5) * .12;
+  const coverage = Math.min(.22, lavaWeight * (.1 + random() * .01));
+  const makeField = (name: string, fieldScale: number) => {
+    const fieldRandom = seededRandom(`${seed}:${name}`);
+    const noise = createNoise2D(fieldRandom);
+    const originX = fieldRandom() * 256;
+    const originY = fieldRandom() * 256;
+    return (x: number, y: number) =>
+      (noise((x + originX) / fieldScale, (y + originY) / fieldScale) + 1) / 2;
+  };
+  const warpXField = makeField("lava-warp-x", scale * 1.4);
+  const warpYField = makeField("lava-warp-y", scale * 1.4);
+  const basinField = makeField("lava-basin", scale * 1.65);
+  const detailField = makeField("lava-detail", scale * .6);
   const field = grid.map((row, y) => row.map((tile, x) => {
-    const warpX = (interpolatedNoise(x, y, scale * 1.4, `${seed}:warp-x`) - .5) * scale;
-    const warpY = (interpolatedNoise(x, y, scale * 1.4, `${seed}:warp-y`) - .5) * scale;
-    const broad = interpolatedNoise(x + warpX, y + warpY, scale * 1.25, `${seed}:basin`);
-    const detail = interpolatedNoise(x + warpX, y + warpY, scale * .45, `${seed}:detail`);
-    return broad * .6 + detail * .2 + (tile.height ?? .5) * .2;
+    const warpX = (warpXField(x, y) - .5) * scale;
+    const warpY = (warpYField(x, y) - .5) * scale;
+    const broad = basinField(x + warpX, y + warpY);
+    const detail = detailField(x + warpX, y + warpY);
+    return broad * .65 + detail * .15 + (tile.height ?? .5) * .2;
   }));
-  const sorted = field.flat().sort((first, second) => first - second);
-  const threshold = Math.min(level, sorted[Math.floor(sorted.length * .22)]);
-  for (let y = 0; y < grid.length; y += 1) {
-    for (let x = 0; x < grid[y].length; x += 1) {
-      if (field[y][x] < threshold) grid[y][x].terrain = Terrain.Lava;
-    }
-  }
+  const cells = field.flatMap((row, y) => row.map((score, x) => ({ x, y, score })))
+    .sort((first, second) => first.score - second.score);
+  const target = Math.max(1, Math.min(cells.length, Math.round(cells.length * coverage)));
+  for (const { x, y } of cells.slice(0, target)) grid[y][x].terrain = Terrain.Lava;
 }
 
-export function paintLavaFlow(grid: Grid, lavaWeight: number, random: Random) {
+export function paintLavaFlow(
+  grid: Grid,
+  lavaWeight: number,
+  random: Random,
+  maxLavaCells = Infinity,
+) {
   if (lavaWeight <= 0) return;
   const directions = [
     { x: 1, y: 0 }, { x: 0, y: 1 },
@@ -68,6 +84,14 @@ export function paintLavaFlow(grid: Grid, lavaWeight: number, random: Random) {
   const height = grid.length;
   const sources = grid.flatMap((row, y) => row.flatMap((tile, x) =>
     tile.terrain === Terrain.Lava ? [{ x, y }] : []));
+  let lavaCells = sources.length;
+  const paintLava = (tile: Tile) => {
+    if (tile.terrain === Terrain.Lava) return true;
+    if (lavaCells >= maxLavaCells) return false;
+    tile.terrain = Terrain.Lava;
+    lavaCells += 1;
+    return true;
+  };
   let point = sources.length && random() < .75
     ? sources[Math.floor(random() * sources.length)]
     : { x: Math.floor(random() * width), y: Math.floor(random() * height) };
@@ -78,11 +102,11 @@ export function paintLavaFlow(grid: Grid, lavaWeight: number, random: Random) {
     const key = `${point.x},${point.y}`;
     if (visited.has(key) || !grid[point.y]?.[point.x]) break;
     visited.add(key);
-    grid[point.y][point.x].terrain = Terrain.Lava;
+    if (!paintLava(grid[point.y][point.x])) break;
     if (lavaWeight >= 1 && random() < Math.min(.55, lavaWeight * .25)) {
       const side = directions[(direction + (random() < .5 ? 1 : 3)) % 4];
       const neighbor = grid[point.y + side.y]?.[point.x + side.x];
-      if (neighbor) neighbor.terrain = Terrain.Lava;
+      if (neighbor) paintLava(neighbor);
     }
     const choices = [direction, (direction + 1) % 4, (direction + 3) % 4]
       .map((nextDirection) => {
@@ -105,28 +129,60 @@ export function paintLavaFlow(grid: Grid, lavaWeight: number, random: Random) {
   }
 }
 
-export function paintVolcanicRelief(
+export function paintHeightFieldRelief(
   grid: Grid,
   scale: number,
   reliefWeight: number,
   seed: string,
   random: Random,
+  coverageMultiplier = 1,
+  coherentMasses = false,
 ) {
   if (reliefWeight <= 0) return;
-  const coverage = Math.min(.28, reliefWeight * (.075 + random() * .055));
-  const field = grid.map((row, y) => row.map((tile, x) =>
-    (tile.height ?? .5) * .7 +
-    interpolatedNoise(x, y, scale, `${seed}:volcanic-relief`) * .23 +
-    interpolatedNoise(x, y, scale * .4, `${seed}:volcanic-rock`) * .07));
+  const coverage = Math.min(.28, reliefWeight * coverageMultiplier * (.075 + random() * .055));
+  const field = grid.map((row, y) => row.map((tile, x) => {
+    if (!coherentMasses) {
+      return (tile.height ?? .5) * .7 +
+        interpolatedNoise(x, y, scale, `${seed}:volcanic-relief`) * .23 +
+        interpolatedNoise(x, y, scale * .4, `${seed}:volcanic-rock`) * .07;
+    }
+    let heightSum = 0;
+    let totalWeight = 0;
+    for (let offsetY = -2; offsetY <= 2; offsetY += 1) {
+      for (let offsetX = -2; offsetX <= 2; offsetX += 1) {
+        const neighbor = grid[y + offsetY]?.[x + offsetX];
+        if (!neighbor) continue;
+        const weight = (3 - Math.abs(offsetX)) * (3 - Math.abs(offsetY));
+        heightSum += (neighbor.height ?? .5) * weight;
+        totalWeight += weight;
+      }
+    }
+    return heightSum / totalWeight * .8 +
+      interpolatedNoise(x, y, scale * 1.2, `${seed}:volcanic-relief`) * .2;
+  }));
   const sorted = field.flat().sort((first, second) => first - second);
   const threshold = sorted[Math.floor((sorted.length - 1) * (1 - coverage))];
+  const candidates = grid.map((row, y) => row.map((tile, x) =>
+    field[y][x] > threshold &&
+    (tile.terrain === Terrain.Ground || tile.terrain === Terrain.Difficult)));
+  const visited = new Set<string>();
   for (let y = 0; y < grid.length; y += 1) {
     for (let x = 0; x < grid[y].length; x += 1) {
-      const tile = grid[y][x];
-      if (field[y][x] > threshold &&
-        (tile.terrain === Terrain.Ground || tile.terrain === Terrain.Difficult)) {
-        tile.terrain = Terrain.Cliff;
+      if (!candidates[y][x] || visited.has(`${x},${y}`)) continue;
+      const component = [{ x, y }];
+      visited.add(`${x},${y}`);
+      for (let index = 0; index < component.length; index += 1) {
+        const point = component[index];
+        for (const [offsetX, offsetY] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
+          const next = { x: point.x + offsetX, y: point.y + offsetY };
+          const key = `${next.x},${next.y}`;
+          if (!candidates[next.y]?.[next.x] || visited.has(key)) continue;
+          visited.add(key);
+          component.push(next);
+        }
       }
+      if (coherentMasses && component.length < 4) continue;
+      for (const point of component) grid[point.y][point.x].terrain = Terrain.Cliff;
     }
   }
 }
@@ -136,6 +192,7 @@ export interface TerrainMorphologyOptions {
   replacement?: TerrainKind;
   preserveMapEdge?: boolean;
   preferHighGround?: boolean;
+  boundaryErosion?: number;
 }
 
 /**
@@ -151,6 +208,9 @@ export function morphTerrainMass(
 ) {
   const replacement = options.replacement ?? Terrain.Ground;
   const passes = options.passes ?? 2;
+  const erosionSeed = options.boundaryErosion
+    ? `terrain-erosion:${Math.floor(random() * 4294967296)}`
+    : undefined;
   for (let pass = 0; pass < passes; pass += 1) {
     const snapshot = grid.map((row) => row.map((tile) => tile.terrain));
     const next = snapshot.map((row) => [...row]);
@@ -174,7 +234,10 @@ export function morphTerrainMass(
         }
         const elevation = grid[y][x].height ?? .5;
         const preference = options.preferHighGround ? elevation : 1 - elevation;
-        if (current !== terrain) {
+        if (current === terrain && cardinal < 4 && erosionSeed &&
+          interpolatedNoise(x, y, 2.4, erosionSeed) > 1 - (options.boundaryErosion ?? 0)) {
+          next[y][x] = replacement;
+        } else if (current !== terrain) {
           const supportedExpansion = cardinal >= 2 && nearby >= 4;
           const shoulderExpansion = cardinal === 1 && nearby >= 3;
           const expansionChance = supportedExpansion
@@ -264,7 +327,7 @@ export function addBiomeLandmark(
     return;
   }
   if (
-    (mode === "badlands" || mode === "highlands") &&
+    mode === "badlands" &&
     options.reliefWeight > 0 &&
     random() < .62
   ) {

@@ -47,7 +47,9 @@ browser image materialization remain in `rendering/tileset-assets.ts`.
 - `special-biomes.ts`, `city.ts`, `interior.ts`, `ship-deck.ts`: specialized
   generators whose rules do not belong in the shared pipeline.
 
-Countryside water is sampled from a seeded multi-scale field, so it can be
+The height field combines three seeded Simplex noise scales. Voronoi regions
+still use `d3-delaunay`; Simplex is a terrain noise source, not a topology or
+erosion simulator. Countryside water is sampled from a seeded multi-scale field, so it can be
 absent, form several pools, or extend beyond the map. Its coverage is capped
 at 25% to leave room for other features. Coastlines can face any map edge;
 roads in countryside, coast, and highlands and streams in ancient forests are
@@ -58,10 +60,14 @@ connectivity repair may still add bridges across ravines. City, farmland, and
 ruins retain their structural networks. Archipelagos vary their island count,
 locations, and relative sizes, including on compact maps. Difficult terrain
 uses a multi-scale field for its remaining patches instead of isolated scatter.
-Volcanic basins use a warped noise field biased toward low elevations, with
+Volcanic basins use warped Simplex noise biased toward low elevations, with
 short terrain-aware lava flows, ash around lava, and relief on high ground.
-Volcanic maps can also be cooled and contain no lava. Desert oases are optional
-and do not overwrite existing ravines.
+The lava setting controls a bounded coverage budget shared by the basins and
+flows; zero disables lava. Connectivity repairs can reduce the final coverage.
+Desert oases are optional and do not overwrite existing ravines.
+Highland cliffs follow smoothed high ground, with small isolated fragments
+removed and scree favored near the cliff base. Mountain passes can run on
+either axis, with their optional road following the passage.
 Changes to generation algorithms can change maps produced by existing seeds,
 although generation remains deterministic for a given version and options.
 

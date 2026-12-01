@@ -1,3 +1,4 @@
+import { createNoise2D } from "simplex-noise";
 import {
   Obstacle,
   Terrain,
@@ -10,6 +11,7 @@ import {
   type Tile,
 } from "../domain/map";
 import type { Point } from "./types";
+import { seededRandom } from "./random";
 
 export type PaintPolicy = {
   replace?: ReadonlySet<TerrainKind>;
@@ -129,13 +131,19 @@ export function assignHeightField(
   seed: string,
 ) {
   const ruggedness = BIOME_RECIPES[mode].ruggedness;
+  const broadNoise = createNoise2D(seededRandom(`${seed}:height-broad`));
+  const mediumNoise = createNoise2D(seededRandom(`${seed}:height-medium`));
+  const fineNoise = createNoise2D(seededRandom(`${seed}:height-fine`));
+  const originRandom = seededRandom(`${seed}:height-origin`);
+  const originX = originRandom() * 256;
+  const originY = originRandom() * 256;
   for (let y = 0; y < grid.length; y += 1) {
     for (let x = 0; x < grid[y].length; x += 1) {
-      const broad = interpolatedNoise(x, y, 8.5, `${seed}:h0`);
-      const medium = interpolatedNoise(x, y, 3.75, `${seed}:h1`);
-      const fine = interpolatedNoise(x, y, 1.6, `${seed}:h2`);
+      const broad = broadNoise((x + originX) / 8.5, (y + originY) / 8.5);
+      const medium = mediumNoise((x + originX) / 3.75, (y + originY) / 3.75);
+      const fine = fineNoise((x + originX) / 1.6, (y + originY) / 1.6);
       grid[y][x].height = clamp(
-        (broad * .52 + medium * .31 + fine * .17) * ruggedness +
+        (.5 + broad * .26 + medium * .155 + fine * .085) * ruggedness +
           (1 - ruggedness) * .35,
         0,
         1,

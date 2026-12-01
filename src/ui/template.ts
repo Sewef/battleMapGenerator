@@ -36,7 +36,7 @@ export const BIOME_PARAMETER_PROFILES: Record<
   wetlands: { water: "Wetland coverage", difficult: "Mud coverage", roads: "Trail frequency", rocks: "Rock density", trees: "Vegetation density", buildings: "Buildings" },
   underground: { water: "Pool frequency", difficult: "Rough floor", rocks: "Rock density" },
   volcanic: { water: "Lava coverage", difficult: "Ash coverage", relief: "Volcanic ridges", rocks: "Rock density" },
-  highlands: { relief: "Ridges / ravines", roads: "Road frequency", rocks: "Rock density", trees: "Tree density", buildings: "Buildings" },
+  highlands: { difficult: "Mountain scree", relief: "Ridges / ravines", roads: "Road frequency", rocks: "Rock density", trees: "Tree density", buildings: "Buildings" },
   city: { difficult: "Damaged ground", streets: "Street width", trees: "Street trees", buildings: "Urban density" },
   "desert-canyon": { water: "Oasis size", difficult: "Scree coverage", relief: "Canyon relief", roads: "Trail frequency", rocks: "Rock density", trees: "Vegetation density", buildings: "Buildings" },
   "ancient-forest": { water: "Stream width", difficult: "Undergrowth", roads: "Trail frequency", rocks: "Rock density", trees: "Forest density", buildings: "Ruins / buildings" },

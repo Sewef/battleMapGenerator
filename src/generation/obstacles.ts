@@ -53,10 +53,14 @@ export function cellDistancesFromLava(grid: Grid): number[][] {
   return cellDistancesFrom(grid, (tile) => tile.terrain === Terrain.Lava);
 }
 
+export function cellDistancesFromCliffs(grid: Grid): number[][] {
+  return cellDistancesFrom(grid, (tile) => tile.terrain === Terrain.Cliff);
+}
+
 export function scatterDifficultTerrain(
   grid: Grid,
   target: number,
-  waterDistance: number[][],
+  featureDistance: number[][],
   random: Random,
 ) {
   const placed = new Set<string>();
@@ -71,8 +75,8 @@ export function scatterDifficultTerrain(
       .filter(({ x, y }) => !placed.has(`${x},${y}`))
       .map((candidate) => {
         const { x, y } = candidate;
-        const wet = Number.isFinite(waterDistance[y][x])
-          ? waterDistance[y][x]
+        const wet = Number.isFinite(featureDistance[y][x])
+          ? featureDistance[y][x]
           : 8;
         return { ...candidate, score: wet + random() * 8 };
       })
@@ -102,8 +106,8 @@ export function scatterDifficultTerrain(
   const remaining = candidates
     .filter(({ x, y }) => !placed.has(`${x},${y}`))
     .map((candidate) => {
-      const wet = Number.isFinite(waterDistance[candidate.y][candidate.x])
-        ? waterDistance[candidate.y][candidate.x]
+      const wet = Number.isFinite(featureDistance[candidate.y][candidate.x])
+        ? featureDistance[candidate.y][candidate.x]
         : 8;
       const broad = interpolatedNoise(candidate.x, candidate.y, fieldScale, fieldSeed);
       const detail = interpolatedNoise(candidate.x, candidate.y, fieldScale * .4, `${fieldSeed}:detail`);

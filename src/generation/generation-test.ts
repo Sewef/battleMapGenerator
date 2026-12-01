@@ -17,9 +17,9 @@ import {
 } from "../domain/map";
 import { generateTerrain } from "./generate";
 import { seededRandom } from "./random";
-import { scatterDifficultTerrain } from "./obstacles";
-import { paintLavaBasins, paintLavaFlow, paintNaturalWater, paintVolcanicRelief } from "./terrain-shaping";
-import { validateAndRepairGrid } from "./pipeline";
+import { cellDistancesFromCliffs, scatterDifficultTerrain } from "./obstacles";
+import { morphTerrainMass, paintHeightFieldRelief, paintLavaBasins, paintLavaFlow, paintNaturalWater } from "./terrain-shaping";
+import { assignHeightField, validateAndRepairGrid } from "./pipeline";
 import {
   createOwlbearSceneJson,
   TOUCH_GRASS_METADATA_KEY,
@@ -31,6 +31,49 @@ import { selectBedAssetDefinition } from "../rendering/tileset-assets";
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
 }
+
+const makeHeightGrid = (seed: string) => {
+  const grid: Grid = Array.from({ length: 24 }, () =>
+    Array.from({ length: 36 }, () => ({ terrain: Terrain.Ground, obstacle: Obstacle.None })));
+  assignHeightField(grid, "highlands", seed);
+  return grid;
+};
+const firstHeightGrid = makeHeightGrid("height-audit");
+const duplicateHeightGrid = makeHeightGrid("height-audit");
+const otherHeightGrid = makeHeightGrid("height-other");
+assert(JSON.stringify(firstHeightGrid) === JSON.stringify(duplicateHeightGrid) &&
+  JSON.stringify(firstHeightGrid) !== JSON.stringify(otherHeightGrid),
+"height field: seeds must produce deterministic, distinct terrain");
+let nearbyHeightDifference = 0;
+let distantHeightDifference = 0;
+for (let y = 0; y < firstHeightGrid.length; y += 1) {
+  for (let x = 0; x < firstHeightGrid[y].length - 6; x += 1) {
+    const height = firstHeightGrid[y][x].height ?? 0;
+    nearbyHeightDifference += Math.abs(height - (firstHeightGrid[y][x + 1].height ?? 0));
+    distantHeightDifference += Math.abs(height - (firstHeightGrid[y][x + 6].height ?? 0));
+  }
+}
+assert(nearbyHeightDifference < distantHeightDifference,
+  "height field: neighboring terrain should vary more smoothly than distant terrain");
+
+const makeBoundaryGrid = (): Grid => Array.from({ length: 16 }, (_, y) =>
+  Array.from({ length: 20 }, () => ({
+    terrain: y < 8 ? Terrain.Cliff : Terrain.Ground,
+    obstacle: Obstacle.None,
+    height: .5,
+  })));
+const smoothBoundary = makeBoundaryGrid();
+const erodedBoundary = makeBoundaryGrid();
+morphTerrainMass(smoothBoundary, Terrain.Cliff, seededRandom("mountain-boundary"),
+  { passes: 1, preserveMapEdge: true });
+morphTerrainMass(erodedBoundary, Terrain.Cliff, seededRandom("mountain-boundary"),
+  { passes: 1, preserveMapEdge: true, boundaryErosion: .5 });
+assert(JSON.stringify(smoothBoundary) !== JSON.stringify(erodedBoundary),
+  "mountain boundary: erosion should vary the interior silhouette");
+assert(erodedBoundary.every((row, y) => row.every((tile, x) =>
+  (x !== 0 && y !== 0 && x !== row.length - 1 && y !== erodedBoundary.length - 1) ||
+    tile.terrain === (y < 8 ? Terrain.Cliff : Terrain.Ground))),
+"mountain boundary: erosion must preserve map edges");
 
 for (let index = 0; index < 20; index += 1) {
   const seed = `natural-water:${index}`;
@@ -79,12 +122,12 @@ for (let index = 0; index < 24; index += 1) {
     return grid.flat().filter((tile) => tile.terrain === Terrain.Lava).length;
   });
   assert(lavaCounts[0] === 0 && lavaCounts.every((count, position) =>
-    count <= 36 * 24 * .22 && (position === 0 || count >= lavaCounts[position - 1])),
+    count <= Math.ceil(36 * 24 * .22) && (position === 0 || count >= lavaCounts[position - 1])),
   `${seed}: lava basins must be bounded and respond to lava weight`);
   const reliefCounts = [0, .5, 1, 2].map((weight) => {
     const grid = makeGrid();
     grid[0][35].terrain = Terrain.Lava;
-    paintVolcanicRelief(grid, 8, weight, seed, seededRandom(seed));
+    paintHeightFieldRelief(grid, 8, weight, seed, seededRandom(seed));
     assert(grid[0][35].terrain === Terrain.Lava, `${seed}: relief overwrote lava`);
     if (weight === 1) {
       for (const tile of grid.flat().filter((tile) => tile.terrain === Terrain.Cliff)) {
@@ -97,11 +140,20 @@ for (let index = 0; index < 24; index += 1) {
   assert(reliefCounts[0] === 0 && reliefCounts.every((count, position) =>
     position === 0 || count >= reliefCounts[position - 1]),
   `${seed}: volcanic relief must respond to its weight`);
+  const coherentRelief = makeGrid();
+  paintHeightFieldRelief(coherentRelief, 8, 1, seed, seededRandom(seed), 1.5, true);
+  assert(exteriorComponents(coherentRelief, (tile) => tile.terrain === Terrain.Cliff)
+    .every((component) => component.length >= 4),
+  `${seed}: relief contains tiny isolated cliff fragments`);
   const flow = makeGrid();
   paintLavaFlow(flow, 1, seededRandom(seed));
   const flowComponents = exteriorComponents(flow, (tile) => tile.terrain === Terrain.Lava);
   assert(flowComponents.length === 1 && flowComponents[0].length >= 4,
     `${seed}: lava flow must form a continuous fissure`);
+  const limitedFlow = makeGrid();
+  paintLavaFlow(limitedFlow, 1, seededRandom(seed), 7);
+  assert(limitedFlow.flat().filter((tile) => tile.terrain === Terrain.Lava).length <= 7,
+    `${seed}: lava flow exceeded its shared budget`);
 }
 assert(lavaCells > 0 && lavaElevation / lavaCells < .45,
   "volcanic basins should favor low ground");
@@ -1701,6 +1753,37 @@ for (const preset of exteriorSemanticPresets) {
     assert(spatialQualitySamples.some((grid) =>
       !grid.flat().some((tile) => tileSurface(tile) !== undefined)),
     "highlands: roads should not be mandatory");
+    let screeDistance = 0;
+    let screeCells = 0;
+    let groundDistance = 0;
+    let groundCells = 0;
+    for (const grid of spatialQualitySamples) {
+      const distances = cellDistancesFromCliffs(grid);
+      grid.forEach((row, y) => row.forEach((tile, x) => {
+        if (!Number.isFinite(distances[y][x])) return;
+        if (tile.terrain === Terrain.Difficult) {
+          screeDistance += distances[y][x];
+          screeCells += 1;
+        } else if (tile.terrain === Terrain.Ground) {
+          groundDistance += distances[y][x];
+          groundCells += 1;
+        }
+      }));
+    }
+    assert(screeCells > 0 && groundCells > 0 &&
+      screeDistance / screeCells < groundDistance / groundCells,
+    "highlands: scree should favor the foot of cliffs");
+  }
+  if (preset.mode === "mountain-pass") {
+    const axes = new Set(spatialQualitySamples.flatMap((grid) => {
+      const routes = exteriorComponents(grid, (tile) => tileSurface(tile) !== undefined);
+      const edges = exteriorEdges(grid, routes[0] ?? []);
+      return [
+        ...(edges.has("west") && edges.has("east") ? ["horizontal"] : []),
+        ...(edges.has("north") && edges.has("south") ? ["vertical"] : []),
+      ];
+    }));
+    assert(axes.size === 2, "mountain-pass: passages should vary their orientation");
   }
   if (preset.mode === "archipelago") {
     const counts = new Set(spatialQualitySamples.map((grid) =>
@@ -1710,14 +1793,22 @@ for (const preset of exteriorSemanticPresets) {
   if (preset.mode === "volcanic") {
     const lavaCounts = spatialQualitySamples.map((grid) =>
       grid.flat().filter((tile) => tile.terrain === Terrain.Lava).length);
-    assert(lavaCounts.some((count) => count === 0) && lavaCounts.some((count) => count > 0),
-      "volcanic: active and cooled landscapes should both occur");
-    assert(Math.max(...lavaCounts) - Math.min(...lavaCounts) > 40,
-      "volcanic: lava coverage should vary across seeds");
+    assert(lavaCounts.every((count) => count >= 36 * 24 * .06 && count <= Math.ceil(36 * 24 * .12)),
+      `volcanic: lava coverage should stay bounded across seeds (${Math.min(...lavaCounts)}-${Math.max(...lavaCounts)})`);
+    const lavaFragmentation = spatialQualitySamples.map((grid) => {
+      const basins = exteriorComponents(grid, (tile) => tile.terrain === Terrain.Lava);
+      const total = basins.reduce((sum, basin) => sum + basin.length, 0);
+      const fragments = basins.filter((basin) => basin.length <= 2)
+        .reduce((sum, basin) => sum + basin.length, 0);
+      return fragments / Math.max(1, total);
+    });
+    assert(Math.max(...lavaFragmentation) <= .3 &&
+      lavaFragmentation.reduce((sum, value) => sum + value, 0) / lavaFragmentation.length <= .2,
+    "volcanic: lava should form coherent basins rather than scattered cells");
     assert(spatialQualitySamples.some((grid) => {
-      const lava = exteriorComponents(grid, (tile) => tile.terrain === Terrain.Lava).flat();
-      return lava.length > 0 && exteriorEdges(grid, lava).size === 0;
-    }), "volcanic: lava should not always reach the map edge");
+      const basins = exteriorComponents(grid, (tile) => tile.terrain === Terrain.Lava);
+      return basins.some((basin) => basin.length >= 4 && exteriorEdges(grid, basin).size === 0);
+    }), "volcanic: lava basins should also occur inland");
   }
 }
 
@@ -1781,8 +1872,40 @@ const compactExteriorRegressionSeeds: Partial<Record<LandscapeMode, string>> = {
   "ancient-ruins": "stress:ancient-ruins:16x12:0",
   city: "stress:city:16x12:0",
 };
+for (const mode of ["highlands", "mountain-pass"] as const) {
+  const preset = PRESETS.find((candidate) => candidate.mode === mode);
+  assert(preset, `missing ${mode} preset`);
+  for (const [width, height] of [[16, 12], [24, 18], [36, 24], [64, 48]]) {
+    for (let index = 0; index < 10; index += 1) {
+      const label = `${mode}:relief:${width}x${height}:${index}`;
+      const grid = generateTerrain({ ...preset, width, height, seed: label });
+      assertGrid(grid, label);
+      assertExteriorSemantics(grid, mode, preset.buildingCount, label);
+      generated += 1;
+    }
+  }
+}
 const volcanicPreset = PRESETS.find(({ mode }) => mode === "volcanic");
 assert(volcanicPreset, "missing volcanic preset");
+for (const [width, height] of [[16, 12], [36, 24], [64, 48]]) {
+  for (let index = 0; index < 12; index += 1) {
+    const counts = [0, .5, 1, 1.5, 2].map((waterWeight) => {
+      const grid = generateTerrain({
+        ...volcanicPreset, width, height, waterWeight,
+        seed: `lava-balance:${width}:${index}`,
+      });
+      const count = grid.flat().filter((tile) => tile.terrain === Terrain.Lava).length;
+      const maximum = waterWeight === 0 ? 0
+        : Math.max(1, Math.round(width * height * Math.min(.24, waterWeight * .12)));
+      assert(count <= maximum && (waterWeight === 0 || count > 0),
+        `volcanic:${width}x${height}:${index}: lava coverage exceeds its budget`);
+      generated += 1;
+      return count;
+    });
+    assert(counts.every((count, position) => position === 0 || count >= counts[position - 1]),
+      `volcanic:${width}x${height}:${index}: lava should increase with its weight (${counts})`);
+  }
+}
 for (const [width, height] of [[16, 12], [24, 18], [36, 24], [64, 48]]) {
   for (let index = 0; index < 20; index += 1) {
     const label = `volcanic:varied:${width}x${height}:${index}`;

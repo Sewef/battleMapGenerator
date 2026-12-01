@@ -15,19 +15,17 @@ import type { Point, Random } from "./types";
 import {
   boundaryRegions,
   buildRegionMap,
-  distanceFromRegions,
   drawRegionPath,
   edgeRegions,
   paintRegions,
   pathAcrossMap,
-  preferredRegion,
   regionHeight,
   selectConnectedRegions,
-  shortestRegionPath,
   shuffled,
 } from "./region-map";
-import { addBiomeLandmark, morphTerrainMass, paintLavaBasins, paintLavaFlow, paintNaturalWater, paintVolcanicRelief } from "./terrain-shaping";
+import { addBiomeLandmark, morphTerrainMass, paintHeightFieldRelief, paintLavaBasins, paintLavaFlow, paintNaturalWater } from "./terrain-shaping";
 import {
+  cellDistancesFromCliffs,
   cellDistancesFromLava,
   cellDistancesFromWater,
   placeBuildings,
@@ -1240,14 +1238,15 @@ function generateTerrainAttempt(options: TerrainOptions) {
 
   if (options.mode === "mountain-pass") {
     const passRandom = seededRandom(`${seed}:mountain-pass`);
+    const horizontalPass = passRandom() < .5;
     const leftMass = selectConnectedRegions(
       map, Math.round(total * .22 * options.reliefWeight), passRandom,
-      () => true, edgeRegions(map, width, height, "left"),
+      () => true, edgeRegions(map, width, height, horizontalPass ? "top" : "left"),
       preferHighland,
     );
     const rightMass = selectConnectedRegions(
       map, Math.round(total * .22 * options.reliefWeight), passRandom,
-      (region) => !leftMass.has(region), edgeRegions(map, width, height, "right"),
+      (region) => !leftMass.has(region), edgeRegions(map, width, height, horizontalPass ? "bottom" : "right"),
       preferHighland,
     );
     paintRegions(grid, map, leftMass, Terrain.Cliff);
@@ -1256,15 +1255,15 @@ function generateTerrainAttempt(options: TerrainOptions) {
       grid,
       Terrain.Cliff,
       seededRandom(`${seed}:mountain-mass-shape`),
-      { passes: 3, preserveMapEdge: true, preferHighGround: true },
+      { passes: 3, preserveMapEdge: true, preferHighGround: true, boundaryErosion: .4 },
     );
     scatterDifficultTerrain(
       grid, Math.round(total * .12 * options.difficultWeight),
-      grid.map((row) => row.map(() => Infinity)),
+      cellDistancesFromCliffs(grid),
       seededRandom(`${seed}:mountain-scree`),
     );
     if (includeRoad(1)) {
-      drawRoadCrossing(grid, true, seededRandom(`${seed}:mountain-road`));
+      drawRoadCrossing(grid, horizontalPass, seededRandom(`${seed}:mountain-road`));
     }
   }
 
@@ -1347,16 +1346,13 @@ function generateTerrainAttempt(options: TerrainOptions) {
   if (options.mode === "volcanic") {
     const volcanicRandom = seededRandom(`${seed}:volcanic`);
     const morphology = volcanicRandom();
-    const hasRiver = morphology >= .25 && morphology < .9;
-    const hasLake = morphology < .63;
-    if (hasLake) {
-      paintLavaBasins(grid, options.scale, options.waterWeight, seed,
-        seededRandom(`${seed}:lava-basins`));
-    }
-    if (hasRiver && options.waterWeight > 0) {
-      paintLavaFlow(grid, options.waterWeight, seededRandom(`${seed}:lava-flow`));
+    const lavaBudget = Math.max(1, Math.round(total * Math.min(.24, options.waterWeight * .12)));
+    paintLavaBasins(grid, options.scale, options.waterWeight, seed,
+      seededRandom(`${seed}:lava-basins`));
+    if (morphology >= .25 && morphology < .9 && options.waterWeight > 0) {
+      paintLavaFlow(grid, options.waterWeight, seededRandom(`${seed}:lava-flow`), lavaBudget);
       if (volcanicRandom() < .35) {
-        paintLavaFlow(grid, options.waterWeight, seededRandom(`${seed}:lava-branch`));
+        paintLavaFlow(grid, options.waterWeight, seededRandom(`${seed}:lava-branch`), lavaBudget);
       }
     }
 
@@ -1367,7 +1363,7 @@ function generateTerrainAttempt(options: TerrainOptions) {
       seededRandom(`${seed}:ash-fields`),
     );
 
-    paintVolcanicRelief(grid, options.scale, options.reliefWeight, seed,
+    paintHeightFieldRelief(grid, options.scale, options.reliefWeight, seed,
       seededRandom(`${seed}:volcanic-relief`));
   }
 
@@ -1383,27 +1379,8 @@ function generateTerrainAttempt(options: TerrainOptions) {
 
   if (options.mode === "highlands") {
     const ridgeRandom = seededRandom(`${seed}:ridge`);
-    const ridgeStart = preferredRegion(
-      map.centers.map((_, region) => region),
-      preferHighland,
-      ridgeRandom,
-    ) ?? 0;
-    const ridgeDistances = distanceFromRegions(map, new Set([ridgeStart]));
-    const ridgeEnds = ridgeDistances
-      .map((distance, region) => ({ distance, region }))
-      .filter(({ distance }) => distance >= 5 && distance <= 8);
-    if (ridgeEnds.length && options.reliefWeight > 0) {
-      const ridgeEnd = ridgeEnds[Math.floor(ridgeRandom() * ridgeEnds.length)].region;
-      drawRegionPath(
-        grid,
-        map,
-        shortestRegionPath(
-          map, ridgeStart, ridgeEnd, ridgeRandom, () => true, preferHighland,
-        ),
-        Terrain.Cliff,
-        Math.max(0, Math.round(options.reliefWeight)),
-      );
-    }
+    paintHeightFieldRelief(grid, options.scale, options.reliefWeight, seed,
+      seededRandom(`${seed}:highlands-relief`), 1.5, true);
     if (options.reliefWeight > 0 && ridgeRandom() < .65) {
       const ravinePath = pathAcrossMap(
         map, width, height, ridgeRandom() > .5, seededRandom(`${seed}:ravine`),
@@ -1418,6 +1395,10 @@ function generateTerrainAttempt(options: TerrainOptions) {
         Math.max(0, Math.round(options.reliefWeight) - 1),
       );
     }
+    scatterDifficultTerrain(
+      grid, Math.round(total * .11 * options.difficultWeight),
+      cellDistancesFromCliffs(grid), seededRandom(`${seed}:highlands-scree`),
+    );
     if (includeRoad(.6)) {
       drawRoadCrossing(
         grid,
