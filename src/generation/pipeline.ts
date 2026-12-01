@@ -62,6 +62,7 @@ export function normalizeGenerationOptions(
     waterWeight: clamp(options.waterWeight, 0, 2),
     difficultWeight: clamp(options.difficultWeight, 0, 2),
     reliefWeight: clamp(options.reliefWeight, 0, 2),
+    roadDensity: clamp(options.roadDensity ?? 1, 0, 2),
     rockRatio: clamp(options.rockRatio, 0, .35),
     treeRatio: clamp(options.treeRatio, 0, .5),
     buildingCount: clamp(Math.round(options.buildingCount), 0, 40),
@@ -92,7 +93,7 @@ function hashNoise(x: number, y: number, seed: string) {
   return ((value ^ (value >>> 16)) >>> 0) / 4294967295;
 }
 
-function interpolatedNoise(
+export function interpolatedNoise(
   x: number,
   y: number,
   scale: number,

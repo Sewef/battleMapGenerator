@@ -11,6 +11,7 @@ terrain parameters.
   sailing ships and spaceships;
 - procedural and pixel-art tileset renderers;
 - optional grid and stylized lighting;
+- adjustable road and trail frequency in natural outdoor biomes;
 - WebP exports with or without tree and rock props;
 - Owlbear Rodeo JSON exports with an uploaded WebP background and editable props.
 
@@ -52,6 +53,12 @@ npm run deploy:check
 
 The generation test checks map invariants and deterministic output for every
 biome preset.
+
+Road frequency controls the probability of generated roads and trails. At
+zero, natural biomes have no generated roads, although a bridge can still be
+added to keep blocked terrain traversable. City streets, farm lanes, and
+roads built into ruins are part of those layouts and use their own rules.
+Generator updates can change the map associated with an existing seed.
 
 The module boundaries and rules for extending the generator are documented in
 [`docs/architecture.md`](docs/architecture.md).

@@ -16,6 +16,9 @@ import {
   type TerrainKind,
 } from "../domain/map";
 import { generateTerrain } from "./generate";
+import { seededRandom } from "./random";
+import { scatterDifficultTerrain } from "./obstacles";
+import { paintNaturalWater } from "./terrain-shaping";
 import { validateAndRepairGrid } from "./pipeline";
 import {
   createOwlbearSceneJson,
@@ -27,6 +30,31 @@ import { selectBedAssetDefinition } from "../rendering/tileset-assets";
 
 function assert(condition: unknown, message: string): asserts condition {
   if (!condition) throw new Error(message);
+}
+
+for (let index = 0; index < 20; index += 1) {
+  const seed = `natural-water:${index}`;
+  const counts = [0, .5, 1, 2].map((weight) => {
+    const grid: Grid = Array.from({ length: 24 }, () =>
+      Array.from({ length: 36 }, () => ({ terrain: Terrain.Ground, obstacle: Obstacle.None })));
+    paintNaturalWater(grid, 10, weight, seed, seededRandom(`${seed}:landscape`));
+    return grid.flat().filter((tile) => tile.terrain === Terrain.Water).length;
+  });
+  assert(counts[0] === 0 && counts.every((count, position) =>
+    count <= 36 * 24 * .25 && (position === 0 || count >= counts[position - 1])),
+  `${seed}: water coverage must be bounded and increase with water weight`);
+}
+
+for (let index = 0; index < 10; index += 1) {
+  const grid: Grid = Array.from({ length: 24 }, () =>
+    Array.from({ length: 36 }, () => ({ terrain: Terrain.Ground, obstacle: Obstacle.None })));
+  scatterDifficultTerrain(grid, 160, grid.map((row) => row.map(() => Infinity)),
+    seededRandom(`difficult-field:${index}`));
+  const isolated = grid.flatMap((row, y) => row.map((tile, x) => ({ tile, x, y })))
+    .filter(({ tile, x, y }) => tile.terrain === Terrain.Difficult &&
+      ![[1, 0], [-1, 0], [0, 1], [0, -1]].some(([offsetX, offsetY]) =>
+        grid[y + offsetY]?.[x + offsetX]?.terrain === Terrain.Difficult)).length;
+  assert(isolated <= 16, `difficult field: too many isolated cells (${isolated})`);
 }
 
 const fullyBlockedGrid: Grid = Array.from({ length: 5 }, () =>
@@ -1335,7 +1363,7 @@ function assertExteriorSemantics(
       `${label}: city streets form ${routeComponents.length} disconnected networks`);
   }
 
-  if (mode === "countryside" || mode === "desert-canyon" || mode === "frozen-lake") {
+  if (mode === "desert-canyon" || mode === "frozen-lake") {
     const water = exteriorComponents(grid, (tile) => tile.terrain === Terrain.Water).flat();
     assert(water.length > 0, `${label}: missing interior water feature`);
     assert(water.every(({ x, y }) =>
@@ -1348,8 +1376,8 @@ function assertExteriorSemantics(
     assert(ocean.length === 1,
       `${label}: archipelago ocean forms ${ocean.length} disconnected basins`);
     const islands = exteriorComponents(grid, (tile) => tile.terrain !== Terrain.Water);
-    assert(islands.length === 4,
-      `${label}: expected four separated islands, got ${islands.length}`);
+    assert(islands.length >= 2,
+      `${label}: expected multiple separated islands, got ${islands.length}`);
   }
 
   if (mode === "farmland") {
@@ -1525,6 +1553,42 @@ assert(
 );
 
 const exteriorSemanticPresets = PRESETS.filter(({ mode }) => !isInteriorMode(mode));
+for (const mode of [
+  "countryside", "river", "coast", "wetlands", "desert-canyon",
+  "ancient-forest", "frozen-lake", "badlands", "highlands",
+  "ruined-battlefield", "mountain-pass",
+] as const) {
+  const preset = PRESETS.find((candidate) => candidate.mode === mode);
+  assert(preset, `missing ${mode} preset`);
+  for (let index = 0; index < 8; index += 1) {
+    const grid = generateTerrain({ ...preset, roadDensity: 0, seed: `no-roads:${mode}:${index}` });
+    assert(!grid.flat().some((tile) => tileSurface(tile) === Terrain.Road),
+      `${mode}: zero road density must not generate roads`);
+    assertGrid(grid, `no-roads:${mode}:${index}`);
+  }
+}
+const roadPreset = PRESETS.find(({ mode }) => mode === "countryside");
+assert(roadPreset, "missing countryside preset");
+const roadSamples = [0, .5, 2].map((roadDensity) =>
+  Array.from({ length: 32 }, (_, index) => generateTerrain({
+    ...roadPreset, roadDensity, seed: `road-frequency:${index}`,
+  })).filter((grid) => grid.flat().some((tile) => tileSurface(tile) === Terrain.Road)).length);
+assert(roadSamples[0] === 0 && roadSamples[1] > 0 && roadSamples[2] > roadSamples[1],
+  `road frequency should affect road occurrence: ${roadSamples.join(", ")}`);
+const riverPreset = PRESETS.find(({ mode }) => mode === "river");
+assert(riverPreset, "missing river preset");
+const riverWander = Array.from({ length: 32 }, (_, index) => {
+  const grid = generateTerrain({ ...riverPreset, roadDensity: 0, seed: `river-wander:${index}` });
+  const left = grid.map((row, y) => row[0].terrain === Terrain.Water ? y : -1).filter((y) => y >= 0);
+  const right = grid.map((row, y) => row[row.length - 1].terrain === Terrain.Water ? y : -1).filter((y) => y >= 0);
+  const top = grid[0].flatMap((tile, x) => tile.terrain === Terrain.Water ? [x] : []);
+  const bottom = grid[grid.length - 1].flatMap((tile, x) => tile.terrain === Terrain.Water ? [x] : []);
+  const mean = (positions: number[]) => positions.reduce((sum, value) => sum + value, 0) / positions.length;
+  return left.length && right.length ? Math.abs(mean(left) - mean(right))
+    : top.length && bottom.length ? Math.abs(mean(top) - mean(bottom)) : 0;
+});
+assert(riverWander.some((distance) => distance >= 4),
+  "river: some watercourses should meander away from their entry point");
 for (const preset of exteriorSemanticPresets) {
   const spatialQualitySamples: Grid[] = [];
   for (let index = 0; index < 32; index += 1) {
@@ -1536,6 +1600,54 @@ for (const preset of exteriorSemanticPresets) {
     generated += 1;
   }
   assertExteriorSpatialQuality(spatialQualitySamples, preset.id);
+  if (preset.mode === "countryside") {
+    const waterCounts = spatialQualitySamples.map((grid) =>
+      grid.flat().filter((tile) => tile.terrain === Terrain.Water).length);
+    assert(waterCounts.some((count) => count === 0) && waterCounts.some((count) => count > 0),
+      "countryside: water should occur naturally, not on every map");
+    assert(spatialQualitySamples.some((grid) => grid.some((row, y) =>
+      row.some((tile, x) => tile.terrain === Terrain.Water &&
+        (x === 0 || y === 0 || x === row.length - 1 || y === grid.length - 1)))),
+    "countryside: water should be able to continue beyond the map");
+    assert(spatialQualitySamples.some((grid) =>
+      !grid.flat().some((tile) => tileSurface(tile) !== undefined)),
+    "countryside: roads should not be mandatory");
+  }
+  if (preset.mode === "coast") {
+    const dominantEdges = new Set(spatialQualitySamples.map((grid) => {
+      const counts = [
+        grid.reduce((sum, row) => sum + Number(row[0].terrain === Terrain.Water), 0) / grid.length,
+        grid.reduce((sum, row) => sum + Number(row[row.length - 1].terrain === Terrain.Water), 0) / grid.length,
+        grid[0].filter((tile) => tile.terrain === Terrain.Water).length / grid[0].length,
+        grid[grid.length - 1].filter((tile) => tile.terrain === Terrain.Water).length / grid[0].length,
+      ];
+      return counts.indexOf(Math.max(...counts));
+    }));
+    assert(dominantEdges.size === 4, "coast: sea should appear on every side across seeds");
+    assert(spatialQualitySamples.some((grid) =>
+      !grid.flat().some((tile) => tileSurface(tile) !== undefined)),
+    "coast: roads should not be mandatory");
+  }
+  if (preset.mode === "ancient-forest") {
+    const hasWater = spatialQualitySamples.map((grid) =>
+      grid.flat().some((tile) => tile.terrain === Terrain.Water));
+    assert(hasWater.some(Boolean) && hasWater.some((present) => !present),
+      "ancient-forest: streams should be optional");
+  }
+  if (preset.mode === "highlands") {
+    const hasRavine = spatialQualitySamples.map((grid) =>
+      grid.flat().some((tile) => tile.terrain === Terrain.Ravine));
+    assert(hasRavine.some(Boolean) && hasRavine.some((present) => !present),
+      "highlands: ravines should be optional");
+    assert(spatialQualitySamples.some((grid) =>
+      !grid.flat().some((tile) => tileSurface(tile) !== undefined)),
+    "highlands: roads should not be mandatory");
+  }
+  if (preset.mode === "archipelago") {
+    const counts = new Set(spatialQualitySamples.map((grid) =>
+      exteriorComponents(grid, (tile) => tile.terrain !== Terrain.Water).length));
+    assert(counts.size >= 3, "archipelago: island counts should vary across seeds");
+  }
 }
 
 for (const mode of [
@@ -1598,10 +1710,22 @@ const compactExteriorRegressionSeeds: Partial<Record<LandscapeMode, string>> = {
   "ancient-ruins": "stress:ancient-ruins:16x12:0",
   city: "stress:city:16x12:0",
 };
+const archipelagoPreset = PRESETS.find(({ mode }) => mode === "archipelago");
+assert(archipelagoPreset, "missing archipelago preset");
+for (const [width, height] of [[16, 12], [20, 16], [24, 18], [36, 24], [64, 48]]) {
+  for (let index = 0; index < 20; index += 1) {
+    const label = `archipelago:varied:${width}x${height}:${index}`;
+    const grid = generateTerrain({ ...archipelagoPreset, width, height, seed: label });
+    assertGrid(grid, label);
+    assertExteriorSemantics(grid, "archipelago", archipelagoPreset.buildingCount, label);
+    generated += 1;
+  }
+}
 for (const preset of PRESETS.filter(({ mode }) =>
   mode === "archipelago" || mode === "frozen-lake" ||
   mode === "ancient-ruins" || mode === "city"
 )) {
+  const compactIslandCounts = new Set<number>();
   for (let index = 0; index < 32; index += 1) {
     const label = `${preset.id}:compact-exterior:${index}`;
     const seed = index === 0
@@ -1615,7 +1739,13 @@ for (const preset of PRESETS.filter(({ mode }) =>
     });
     assertGrid(grid, label);
     assertExteriorSemantics(grid, preset.mode, preset.buildingCount, label);
+    if (preset.mode === "archipelago") {
+      compactIslandCounts.add(exteriorComponents(grid, (tile) => tile.terrain !== Terrain.Water).length);
+    }
     generated += 1;
+  }
+  if (preset.mode === "archipelago") {
+    assert(compactIslandCounts.size >= 2, "compact archipelago: island counts should vary");
   }
 }
 

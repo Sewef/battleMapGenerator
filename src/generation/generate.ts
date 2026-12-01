@@ -26,7 +26,7 @@ import {
   shortestRegionPath,
   shuffled,
 } from "./region-map";
-import { addBiomeLandmark, morphTerrainMass } from "./terrain-shaping";
+import { addBiomeLandmark, morphTerrainMass, paintNaturalWater } from "./terrain-shaping";
 import {
   cellDistancesFromWater,
   placeBuildings,
@@ -206,14 +206,16 @@ function paintCompactArchipelago(
 ) {
   const height = grid.length;
   const width = grid[0].length;
-  const clampStart = (value: number, size: number) =>
-    Math.max(1, Math.min(size - 3, Math.round(value)));
-  const anchors = [
-    { x: clampStart(width * .2, width), y: clampStart(height * .18, height) },
-    { x: clampStart(width * .72, width), y: clampStart(height * .18, height) },
-    { x: clampStart(width * .2, width), y: clampStart(height * .68, height) },
-    { x: clampStart(width * .72, width), y: clampStart(height * .68, height) },
-  ];
+  const islandCount = 2 + Math.floor(random() * 3);
+  const candidates = shuffled(Array.from({ length: height - 3 }, (_, y) =>
+    Array.from({ length: width - 3 }, (_, x) => ({ x: x + 1, y: y + 1 }))).flat(), random);
+  const anchors: Point[] = [];
+  for (const candidate of candidates) {
+    if (anchors.every((anchor) =>
+      Math.max(Math.abs(anchor.x - candidate.x), Math.abs(anchor.y - candidate.y)) >= 4
+    )) anchors.push(candidate);
+    if (anchors.length >= islandCount) break;
+  }
   const key = ({ x, y }: Point) => `${x},${y}`;
   const islands = anchors.map(({ x, y }) => new Set([
     `${x},${y}`, `${x + 1},${y}`,
@@ -221,20 +223,23 @@ function paintCompactArchipelago(
   ]));
   const owners = new Map<string, number>();
   islands.forEach((island, owner) => island.forEach((cell) => owners.set(cell, owner)));
-  const targetPerIsland = Math.max(4, Math.round(landTarget / 4));
-  const dividerX = [Math.floor((width - 1) / 2), Math.ceil((width - 1) / 2)];
-  const dividerY = [Math.floor((height - 1) / 2), Math.ceil((height - 1) / 2)];
-  const reservedForOcean = ({ x, y }: Point) =>
-    dividerX.includes(x) || dividerY.includes(y);
+  const weights = islands.map(() => .5 + random());
+  const totalWeight = weights.reduce((sum, weight) => sum + weight, 0);
+  const targets = weights.map((weight) => Math.max(4, Math.round(landTarget * weight / totalWeight)));
   const directions = [
     { x: 1, y: 0 }, { x: -1, y: 0 },
     { x: 0, y: 1 }, { x: 0, y: -1 },
   ];
+  const adjacentDirections = [
+    ...directions,
+    { x: 1, y: 1 }, { x: 1, y: -1 },
+    { x: -1, y: 1 }, { x: -1, y: -1 },
+  ];
   let progressed = true;
-  while (progressed && islands.some((island) => island.size < targetPerIsland)) {
+  while (progressed && islands.some((island, index) => island.size < targets[index])) {
     progressed = false;
     islands.forEach((island, owner) => {
-      if (island.size >= targetPerIsland) return;
+      if (island.size >= targets[owner]) return;
       const frontier = new Map<string, Point>();
       for (const cell of island) {
         const [x, y] = cell.split(",").map(Number);
@@ -243,7 +248,6 @@ function paintCompactArchipelago(
           if (
             point.x <= 0 || point.y <= 0 ||
             point.x >= width - 1 || point.y >= height - 1 ||
-            reservedForOcean(point) ||
             owners.has(key(point))
           ) {
             continue;
@@ -252,7 +256,7 @@ function paintCompactArchipelago(
         }
       }
       const candidates = [...frontier.values()]
-        .filter((point) => directions.every((direction) => {
+        .filter((point) => adjacentDirections.every((direction) => {
           const neighborOwner = owners.get(`${point.x + direction.x},${point.y + direction.y}`);
           return neighborOwner === undefined || neighborOwner === owner;
         }))
@@ -336,7 +340,7 @@ function meanderingCrossing(
     : maximumWidth;
   let currentWidth = minimumWidth;
   let targetWidth = minimumWidth;
-  let across = shortSize * (.3 + random() * .4);
+  let across = shortSize * (.12 + random() * .76);
   let velocity = (random() - .5) * .25;
   const centerline: Point[] = [];
   let previousCenter: Point | undefined;
@@ -353,7 +357,7 @@ function meanderingCrossing(
     const maximumOffset = widthIsDiameter
       ? Math.ceil((paintedWidth - 1) / 2)
       : paintedWidth;
-    if (random() < .28) velocity += (random() - .5) * .22;
+    if (random() < .4) velocity += (random() - .5) * .5;
     if (lowlandBias > 0 && along >= 0 && along < longSize) {
       const candidates = [-1, 0, 1]
         .map((offset) => {
@@ -367,8 +371,8 @@ function meanderingCrossing(
         .sort((a, b) => a.height - b.height);
       velocity += (candidates[0]?.offset ?? 0) * .1 * lowlandBias;
     }
-    velocity *= .82;
-    velocity = Math.max(-.42, Math.min(.42, velocity));
+    velocity *= .9;
+    velocity = Math.max(-.65, Math.min(.65, velocity));
     across += velocity;
     if (across < maximumRadius + 1 || across > shortSize - maximumRadius - 2) {
       velocity *= -1;
@@ -552,6 +556,7 @@ function maybeAddBiomeTrail(
   grid: Grid,
   mode: LandscapeMode,
   random: Random,
+  roadDensity: number,
 ) {
   if (hasRoadNetwork(grid)) return;
   const chance: Partial<Record<LandscapeMode, number>> = {
@@ -561,7 +566,7 @@ function maybeAddBiomeTrail(
     wetlands: .4,
     "ancient-ruins": .72,
   };
-  if (random() >= (chance[mode] ?? 0)) return;
+  if (random() >= Math.min(1, (chance[mode] ?? 0) * roadDensity)) return;
   drawTrailCrossing(grid, trailOrientationAcrossLiquid(grid, random), random);
 }
 
@@ -917,6 +922,9 @@ function generateTerrainAttempt(options: TerrainOptions) {
     return { grid };
   }
   const total = width * height;
+  const roadDensity = options.roadDensity ?? 1;
+  const roadRandom = seededRandom(`${seed}:road-density`);
+  const includeRoad = (chance: number) => roadRandom() < Math.min(1, chance * roadDensity);
   const map = buildRegionMap(width, height, options.scale, seededRandom(`${seed}:mesh`));
   assignHeightField(grid, options.mode, seed);
   const regionHeights = map.cells.map((_, region) => regionHeight(grid, map, region));
@@ -935,19 +943,12 @@ function generateTerrainAttempt(options: TerrainOptions) {
   };
 
   if (options.mode === "countryside") {
-    const pond = selectConnectedRegions(
-      map, Math.round(total * .035 * options.waterWeight), seededRandom(`${seed}:pond`),
-      (region) => !boundary.has(region), undefined, preferInlandLowland,
-    );
-    paintRegions(grid, map, pond, Terrain.Water);
-    morphTerrainMass(
-      grid,
-      Terrain.Water,
-      seededRandom(`${seed}:pond-shape`),
-      { preserveMapEdge: true },
-    );
+    const landscapeRandom = seededRandom(`${seed}:countryside-landscape`);
+    paintNaturalWater(grid, options.scale, options.waterWeight, seed, landscapeRandom);
     paintShore(grid, seededRandom(`${seed}:pond-shore`), 2);
-    drawRoadCrossing(grid, true, seededRandom(`${seed}:road`));
+    if (includeRoad(.55)) {
+      drawRoadCrossing(grid, landscapeRandom() < .5, seededRandom(`${seed}:road`));
+    }
   }
 
   if (options.mode === "river") {
@@ -975,15 +976,20 @@ function generateTerrainAttempt(options: TerrainOptions) {
       }
     }
     paintShore(grid, seededRandom(`${seed}:river-shore`), 2);
-    drawRoadCrossing(
-      grid,
-      !riverIsHorizontal,
-      seededRandom(`${seed}:road`),
-    );
+    if (includeRoad(1)) {
+      drawRoadCrossing(
+        grid,
+        !riverIsHorizontal,
+        seededRandom(`${seed}:road`),
+      );
+    }
   }
 
   if (options.mode === "coast") {
-    const coastSeeds = edgeRegions(map, width, height, "left");
+    const coastRandom = seededRandom(`${seed}:coast-direction`);
+    const coastSides = ["left", "right", "top", "bottom"] as const;
+    const coastSide = coastSides[Math.floor(coastRandom() * coastSides.length)];
+    const coastSeeds = edgeRegions(map, width, height, coastSide);
     const sea = selectConnectedRegions(
       map,
       Math.round(total * .3 * options.waterWeight),
@@ -1001,7 +1007,14 @@ function generateTerrainAttempt(options: TerrainOptions) {
     );
     ensureSingleCoastalSea(grid);
     paintShore(grid, seededRandom(`${seed}:coast-shore`), 3);
-    drawCoastalRoad(grid, seededRandom(`${seed}:coastal-road`));
+    if (includeRoad(.6)) {
+      const coastalView = coastSide === "left" ? grid
+        : coastSide === "right" ? grid.map((row) => [...row].reverse())
+        : Array.from({ length: width }, (_, x) =>
+          Array.from({ length: height }, (_, y) =>
+            grid[coastSide === "top" ? y : height - 1 - y][x]));
+      drawCoastalRoad(coastalView, seededRandom(`${seed}:coastal-road`));
+    }
   }
 
   if (options.mode === "desert-canyon") {
@@ -1048,12 +1061,14 @@ function generateTerrainAttempt(options: TerrainOptions) {
       grid, Math.round(total * .14 * options.difficultWeight),
       cellDistancesFromWater(grid), seededRandom(`${seed}:desert-scree`),
     );
-    drawRoadCrossing(grid, canyonRandom() > .5, seededRandom(`${seed}:desert-trail`));
+    if (includeRoad(1)) {
+      drawRoadCrossing(grid, canyonRandom() > .5, seededRandom(`${seed}:desert-trail`));
+    }
   }
 
   if (options.mode === "ancient-forest") {
     const forestRandom = seededRandom(`${seed}:ancient-forest`);
-    if (options.waterWeight > 0) {
+    if (options.waterWeight > 0 && forestRandom() < .6) {
       meanderingCrossing(
         grid, forestRandom() > .5, seededRandom(`${seed}:forest-stream`),
         [0, Math.max(0, Math.round(options.waterWeight))], () => Terrain.Water,
@@ -1132,7 +1147,9 @@ function generateTerrainAttempt(options: TerrainOptions) {
     generateBattlefield(
       grid, seededRandom(`${seed}:battlefield`), options.difficultWeight,
     );
-    drawRoadCrossing(grid, true, seededRandom(`${seed}:battlefield-road`));
+    if (includeRoad(1)) {
+      drawRoadCrossing(grid, true, seededRandom(`${seed}:battlefield-road`));
+    }
   }
 
   if (options.mode === "farmland") {
@@ -1152,14 +1169,9 @@ function generateTerrainAttempt(options: TerrainOptions) {
       paintCompactArchipelago(grid, landTarget, islandRandom);
       paintShore(grid, seededRandom(`${seed}:island-beaches`), 2);
     } else {
-    const anchors = shuffled([
-      { x: width * .25, y: height * .28 },
-      { x: width * .73, y: height * .24 },
-      { x: width * .28, y: height * .73 },
-      { x: width * .72, y: height * .72 },
-    ], islandRandom);
+    const islandCount = 2 + Math.floor(islandRandom() * 4);
     const islandSeeds: number[] = [];
-    for (const anchor of anchors) {
+    for (let index = 0; index < islandCount; index += 1) {
       const available = map.centers
         .map((center, region) => ({ center, region }))
         .filter(({ region }) =>
@@ -1169,18 +1181,20 @@ function generateTerrainAttempt(options: TerrainOptions) {
         )
         .map(({ center, region }) => ({
           region,
-          score:
-            Math.hypot(center.x - anchor.x, center.y - anchor.y) -
-            preferHighland(region) * 2 + islandRandom() * .7,
+          score: preferHighland(region) + islandRandom() * 3 +
+            (islandSeeds.length ? Math.min(...islandSeeds.map((other) =>
+              Math.hypot(center.x - map.centers[other].x, center.y - map.centers[other].y))) * .08 : 0),
         }))
-        .sort((a, b) => a.score - b.score);
+        .sort((a, b) => b.score - a.score);
       if (available[0]) islandSeeds.push(available[0].region);
     }
     const islands = islandSeeds.map((region) => new Set([region]));
     const owners = new Map(islandSeeds.map((region, index) => [region, index]));
-    const targetPerIsland = Math.round(landTarget / Math.max(1, islands.length));
+    const islandWeights = islands.map(() => .5 + islandRandom());
+    const totalIslandWeight = islandWeights.reduce((sum, weight) => sum + weight, 0);
     for (let index = 0; index < islands.length; index += 1) {
       const island = islands[index];
+      const targetPerIsland = Math.round(landTarget * islandWeights[index] / totalIslandWeight);
       let islandSize = [...island]
         .reduce((sum, region) => sum + map.cells[region].length, 0);
       while (islandSize < targetPerIsland) {
@@ -1241,7 +1255,9 @@ function generateTerrainAttempt(options: TerrainOptions) {
       grid.map((row) => row.map(() => Infinity)),
       seededRandom(`${seed}:mountain-scree`),
     );
-    drawRoadCrossing(grid, true, seededRandom(`${seed}:mountain-road`));
+    if (includeRoad(1)) {
+      drawRoadCrossing(grid, true, seededRandom(`${seed}:mountain-road`));
+    }
   }
 
   if (options.mode === "sewer") {
@@ -1286,7 +1302,7 @@ function generateTerrainAttempt(options: TerrainOptions) {
 
     // Narrow channels connect the wetland visually to the landscape beyond the
     // map without turning it into a single broad river.
-    if (options.waterWeight > 0) meanderingCrossing(
+    if (options.waterWeight > 0 && wetlandRandom() < .65) meanderingCrossing(
       grid,
       wetlandRandom() > .5,
       seededRandom(`${seed}:wetlands-channel`),
@@ -1460,12 +1476,12 @@ function generateTerrainAttempt(options: TerrainOptions) {
         Math.max(0, Math.round(options.reliefWeight)),
       );
     }
-    const ravinePath = pathAcrossMap(
-      map, width, height, ridgeRandom() > .5, seededRandom(`${seed}:ravine`),
-      () => true,
-      preferLowland,
-    );
-    if (options.reliefWeight > 0) {
+    if (options.reliefWeight > 0 && ridgeRandom() < .65) {
+      const ravinePath = pathAcrossMap(
+        map, width, height, ridgeRandom() > .5, seededRandom(`${seed}:ravine`),
+        () => true,
+        preferLowland,
+      );
       drawRegionPath(
         grid,
         map,
@@ -1474,11 +1490,13 @@ function generateTerrainAttempt(options: TerrainOptions) {
         Math.max(0, Math.round(options.reliefWeight) - 1),
       );
     }
-    drawRoadCrossing(
-      grid,
-      ridgeRandom() > .5,
-      seededRandom(`${seed}:pass-road`),
-    );
+    if (includeRoad(.6)) {
+      drawRoadCrossing(
+        grid,
+        ridgeRandom() > .5,
+        seededRandom(`${seed}:pass-road`),
+      );
+    }
   }
 
   smoothTerrain(
@@ -1496,6 +1514,7 @@ function generateTerrainAttempt(options: TerrainOptions) {
     grid,
     options.mode,
     seededRandom(`${seed}:optional-trail`),
+    roadDensity,
   );
 
   // Second pass: establish every major point of interest and its access

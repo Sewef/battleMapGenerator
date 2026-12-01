@@ -331,7 +331,7 @@ function applyPreset(preset: Preset, useNewSeed = true) {
   widthInput.value = String(preset.width);
   heightInput.value = String(preset.height);
   for (const field of PARAMETER_FIELDS) {
-    const value = preset[field.key] ?? 0;
+    const value = preset[field.key] ?? (field.id === "roads" ? 1 : 0);
     inputs[field.id].value = String(field.percent ? Number(value) * 100 : value);
   }
   if (useNewSeed || !seedInput.value) seedInput.value = randomSeed();
@@ -446,6 +446,7 @@ function currentGenerationOptions(): TerrainOptions {
     waterWeight: Number(inputs.water.value) / 100,
     difficultWeight: Number(inputs.difficult.value) / 100,
     reliefWeight: Number(inputs.relief.value) / 100,
+    roadDensity: Number(inputs.roads.value) / 100,
     rockRatio: Number(inputs.rocks.value) / 100,
     treeRatio: Number(inputs.trees.value) / 100,
     buildingCount: Number(inputs.buildings.value),

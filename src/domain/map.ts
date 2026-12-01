@@ -159,6 +159,7 @@ export interface TerrainOptions {
   waterWeight: number;
   difficultWeight: number;
   reliefWeight: number;
+  roadDensity?: number;
   rockRatio: number;
   treeRatio: number;
   buildingCount: number;

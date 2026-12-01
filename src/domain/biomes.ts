@@ -12,7 +12,7 @@ export const PRESETS: Preset[] = [
   },
   {
     id: "ancient-forest", name: "Ancient forest",
-    description: "Dense old growth, clearings, rough undergrowth, and streams.",
+    description: "Dense old growth, clearings, rough undergrowth, and occasional streams.",
     width: 36, height: 24, seed: "", scale: 9, mode: "ancient-forest",
     waterWeight: .7, difficultWeight: 1.2, reliefWeight: .4,
     rockRatio: .02, treeRatio: .22, buildingCount: 0,
@@ -76,7 +76,7 @@ export const PRESETS: Preset[] = [
   {
     id: "countryside",
     name: "Open countryside",
-    description: "A main road, a pond, and open ground.",
+    description: "Open ground with natural water and occasional roads.",
     width: 36, height: 24, seed: "", scale: 10, mode: "countryside",
     waterWeight: 1, difficultWeight: 1, reliefWeight: 1,
     rockRatio: 0.02, treeRatio: 0.05, buildingCount: 2,
@@ -84,7 +84,7 @@ export const PRESETS: Preset[] = [
   {
     id: "river",
     name: "River valley",
-    description: "A continuous river, banks, a road, and a bridge.",
+    description: "A winding river, banks, and occasional crossings.",
     width: 36, height: 24, seed: "", scale: 8, mode: "river",
     waterWeight: 1, difficultWeight: 1, reliefWeight: 1,
     rockRatio: 0.01, treeRatio: 0.09, buildingCount: 1,
@@ -92,7 +92,7 @@ export const PRESETS: Preset[] = [
   {
     id: "coast",
     name: "Coastline",
-    description: "An organic shoreline, beach, and coastal road.",
+    description: "An organic shoreline, beach, and occasional coastal road.",
     width: 36, height: 24, seed: "", scale: 9, mode: "coast",
     waterWeight: 1, difficultWeight: 1, reliefWeight: 1,
     rockRatio: 0.03, treeRatio: 0.06, buildingCount: 1,
@@ -132,7 +132,7 @@ export const PRESETS: Preset[] = [
   {
     id: "highlands",
     name: "Highlands",
-    description: "Continuous ridges, a ravine, and a mountain pass.",
+    description: "Ridges, occasional ravines, and mountain trails.",
     width: 36, height: 24, seed: "", scale: 6, mode: "highlands",
     waterWeight: 1, difficultWeight: 1, reliefWeight: 1,
     rockRatio: 0.06, treeRatio: 0.03, buildingCount: 1,

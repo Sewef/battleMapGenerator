@@ -7,7 +7,31 @@ import {
   type Tile,
 } from "../domain/map";
 import { cellDistancesFromWater } from "./obstacles";
+import { interpolatedNoise } from "./pipeline";
 import type { Point, Random } from "./types";
+
+export function paintNaturalWater(
+  grid: Grid,
+  scale: number,
+  waterWeight: number,
+  seed: string,
+  random: Random,
+) {
+  if (waterWeight <= 0) return;
+  const waterLevel = .29 + waterWeight * .09 + (random() - .5) * .16;
+  const waterField = grid.map((row, y) => row.map((_tile, x) => {
+    const broad = interpolatedNoise(x, y, scale * 1.6, `${seed}:water-broad`);
+    const detail = interpolatedNoise(x, y, scale * .55, `${seed}:water-detail`);
+    return broad * .75 + detail * .25;
+  }));
+  const sorted = waterField.flat().sort((first, second) => first - second);
+  const limitedWaterLevel = Math.min(waterLevel, sorted[Math.floor(sorted.length * .25)]);
+  for (let y = 0; y < grid.length; y += 1) {
+    for (let x = 0; x < grid[y].length; x += 1) {
+      if (waterField[y][x] < limitedWaterLevel) grid[y][x].terrain = Terrain.Water;
+    }
+  }
+}
 
 export interface TerrainMorphologyOptions {
   passes?: number;
@@ -129,14 +153,6 @@ export function addBiomeLandmark(
 ) {
   const { mode } = options;
   const ground = new Set<TerrainKind>([Terrain.Ground, Terrain.Difficult]);
-  if (mode === "countryside" && options.waterWeight > 0 && random() < .48) {
-    const center = landmarkCenter(grid, random, ground, 5);
-    if (center) {
-      paintTerrainDisk(grid, center, 2, Terrain.Beach, ground);
-      paintTerrainDisk(grid, center, 1, Terrain.Water, new Set([Terrain.Beach]));
-    }
-    return;
-  }
   if (mode === "coast" && options.waterWeight > 0 && random() < .52) {
     const waterDistance = cellDistancesFromWater(grid);
     const center = landmarkCenter(

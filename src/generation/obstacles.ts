@@ -5,6 +5,7 @@ import {
   type Grid,
   type LandscapeMode,
 } from "../domain/map";
+import { interpolatedNoise } from "./pipeline";
 import type { Point, Random } from "./types";
 
 type TilePredicate = (
@@ -92,13 +93,17 @@ export function scatterDifficultTerrain(
     }
   }
 
+  const fieldSeed = `difficult:${Math.floor(random() * 4294967296)}`;
+  const fieldScale = Math.max(3, Math.min(grid.length, grid[0].length) * .28);
   const remaining = candidates
     .filter(({ x, y }) => !placed.has(`${x},${y}`))
     .map((candidate) => {
       const wet = Number.isFinite(waterDistance[candidate.y][candidate.x])
         ? waterDistance[candidate.y][candidate.x]
         : 8;
-      return { ...candidate, score: wet + random() * 16 };
+      const broad = interpolatedNoise(candidate.x, candidate.y, fieldScale, fieldSeed);
+      const detail = interpolatedNoise(candidate.x, candidate.y, fieldScale * .4, `${fieldSeed}:detail`);
+      return { ...candidate, score: wet * .025 - broad * .8 - detail * .2 };
     })
     .sort((a, b) => a.score - b.score);
   for (const { x, y } of remaining.slice(0, Math.max(0, target - placed.size))) {

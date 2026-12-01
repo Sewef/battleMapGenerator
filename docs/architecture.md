@@ -47,6 +47,20 @@ browser image materialization remain in `rendering/tileset-assets.ts`.
 - `special-biomes.ts`, `city.ts`, `interior.ts`, `ship-deck.ts`: specialized
   generators whose rules do not belong in the shared pipeline.
 
+Countryside water is sampled from a seeded multi-scale field, so it can be
+absent, form several pools, or extend beyond the map. Its coverage is capped
+at 25% to leave room for other features. Coastlines can face any map edge;
+roads in countryside, coast, and highlands and streams in ancient forests are
+optional. Other biome recipes may still impose characteristic features.
+The optional `roadDensity` setting scales road and trail probability in natural
+biomes and defaults to 1 for older callers. Zero disables those routes, but
+connectivity repair may still add bridges across ravines. City, farmland, and
+ruins retain their structural networks. Archipelagos vary their island count,
+locations, and relative sizes, including on compact maps. Difficult terrain
+uses a multi-scale field for its remaining patches instead of isolated scatter.
+Changes to generation algorithms can change maps produced by existing seeds,
+although generation remains deterministic for a given version and options.
+
 ## Change rules
 
 1. All random choices receive a `Random` function or derive one from a named
