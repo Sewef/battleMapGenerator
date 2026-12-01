@@ -49,9 +49,11 @@ browser image materialization remain in `rendering/tileset-assets.ts`.
 
 The height field combines three seeded Simplex noise scales. Voronoi regions
 still use `d3-delaunay`; Simplex is a terrain noise source, not a topology or
-erosion simulator. Countryside water is sampled from a seeded multi-scale field, so it can be
-absent, form several pools, or extend beyond the map. Its coverage is capped
-at 25% to leave room for other features. Coastlines can face any map edge;
+erosion simulator. Countryside water combines a seeded multi-scale field with
+height, favoring low ground while allowing pools to be absent, form in several
+places, or extend beyond the map. Its coverage is capped at 25% to leave room
+for other features. Coastlines can face any map edge; their outlines are eroded
+and shore widths vary coherently along the water instead of per-cell scatter.
 roads in countryside, coast, and highlands and streams in ancient forests are
 optional. Other biome recipes may still impose characteristic features.
 The optional `roadDensity` setting scales road and trail probability in natural

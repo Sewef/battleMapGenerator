@@ -45,6 +45,7 @@ import {
   BIOME_RECIPES,
   assignHeightField,
   connectPointsOfInterest,
+  interpolatedNoise,
   normalizeGenerationOptions,
   paintTerrain,
   smoothTerrain,
@@ -185,12 +186,14 @@ function ensureSingleCoastalSea(grid: Grid) {
 
 function paintShore(grid: Grid, random: Random, maxDepth: number) {
   const waterDistance = cellDistancesFromWater(grid);
+  const shoreSeed = `shore:${Math.floor(random() * 4294967296)}`;
   const beach: Point[] = [];
   for (let y = 0; y < grid.length; y += 1) {
     for (let x = 0; x < grid[0].length; x += 1) {
       if (grid[y][x].terrain !== Terrain.Ground) continue;
       const distance = waterDistance[y][x];
-      if (distance === 1 || (distance <= maxDepth && random() < .78 / distance)) {
+      if (distance === 1 || (distance <= maxDepth &&
+        interpolatedNoise(x, y, 4.5, shoreSeed) > .45 + distance * .05)) {
         beach.push({ x, y });
       }
     }
@@ -1002,7 +1005,7 @@ function generateTerrainAttempt(options: TerrainOptions) {
       grid,
       Terrain.Water,
       seededRandom(`${seed}:coast-shape`),
-      { passes: 3, preserveMapEdge: true },
+      { passes: 3, preserveMapEdge: true, boundaryErosion: .35 },
     );
     ensureSingleCoastalSea(grid);
     paintShore(grid, seededRandom(`${seed}:coast-shore`), 3);

@@ -17,7 +17,7 @@ import {
 } from "../domain/map";
 import { generateTerrain } from "./generate";
 import { seededRandom } from "./random";
-import { cellDistancesFromCliffs, scatterDifficultTerrain } from "./obstacles";
+import { cellDistancesFromCliffs, cellDistancesFromWater, scatterDifficultTerrain } from "./obstacles";
 import { morphTerrainMass, paintHeightFieldRelief, paintLavaBasins, paintLavaFlow, paintNaturalWater } from "./terrain-shaping";
 import { assignHeightField, validateAndRepairGrid } from "./pipeline";
 import {
@@ -75,6 +75,8 @@ assert(erodedBoundary.every((row, y) => row.every((tile, x) =>
     tile.terrain === (y < 8 ? Terrain.Cliff : Terrain.Ground))),
 "mountain boundary: erosion must preserve map edges");
 
+let pondHeight = 0;
+let pondCells = 0;
 for (let index = 0; index < 20; index += 1) {
   const seed = `natural-water:${index}`;
   const counts = [0, .5, 1, 2].map((weight) => {
@@ -86,7 +88,18 @@ for (let index = 0; index < 20; index += 1) {
   assert(counts[0] === 0 && counts.every((count, position) =>
     count <= 36 * 24 * .25 && (position === 0 || count >= counts[position - 1])),
   `${seed}: water coverage must be bounded and increase with water weight`);
+  const slopedGrid: Grid = Array.from({ length: 24 }, () =>
+    Array.from({ length: 36 }, (_, x) => ({
+      terrain: Terrain.Ground, obstacle: Obstacle.None, height: x / 35,
+    })));
+  paintNaturalWater(slopedGrid, 10, 1, seed, seededRandom(`${seed}:landscape`));
+  for (const tile of slopedGrid.flat().filter((tile) => tile.terrain === Terrain.Water)) {
+    pondHeight += tile.height ?? 0;
+    pondCells += 1;
+  }
 }
+assert(pondCells > 0 && pondHeight / pondCells < .4,
+  "countryside water should favor low ground");
 
 for (let index = 0; index < 10; index += 1) {
   const grid: Grid = Array.from({ length: 24 }, () =>
@@ -1524,6 +1537,10 @@ function assertExteriorSemantics(
     const sea = exteriorComponents(grid, (tile) => tile.terrain === Terrain.Water);
     assert(sea.length === 1,
       `${label}: coastline contains ${sea.length} disconnected seas`);
+    const distances = cellDistancesFromWater(grid);
+    assert(grid.every((row, y) => row.every((tile, x) =>
+      tile.terrain !== Terrain.Beach || distances[y][x] <= 3)),
+    `${label}: beach should remain near the shoreline`);
   }
 
   if (mode === "sewer") {
@@ -1872,6 +1889,19 @@ const compactExteriorRegressionSeeds: Partial<Record<LandscapeMode, string>> = {
   "ancient-ruins": "stress:ancient-ruins:16x12:0",
   city: "stress:city:16x12:0",
 };
+for (const mode of ["countryside", "river", "coast", "archipelago"] as const) {
+  const preset = PRESETS.find((candidate) => candidate.mode === mode);
+  assert(preset, `missing ${mode} preset`);
+  for (const [width, height] of [[16, 12], [24, 18], [36, 24], [64, 48]]) {
+    for (let index = 0; index < 8; index += 1) {
+      const label = `${mode}:natural-shore:${width}x${height}:${index}`;
+      const grid = generateTerrain({ ...preset, width, height, seed: label });
+      assertGrid(grid, label);
+      assertExteriorSemantics(grid, mode, preset.buildingCount, label);
+      generated += 1;
+    }
+  }
+}
 for (const mode of ["highlands", "mountain-pass"] as const) {
   const preset = PRESETS.find((candidate) => candidate.mode === mode);
   assert(preset, `missing ${mode} preset`);
