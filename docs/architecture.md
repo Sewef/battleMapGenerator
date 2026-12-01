@@ -58,6 +58,10 @@ connectivity repair may still add bridges across ravines. City, farmland, and
 ruins retain their structural networks. Archipelagos vary their island count,
 locations, and relative sizes, including on compact maps. Difficult terrain
 uses a multi-scale field for its remaining patches instead of isolated scatter.
+Volcanic basins use a warped noise field biased toward low elevations, with
+short terrain-aware lava flows, ash around lava, and relief on high ground.
+Volcanic maps can also be cooled and contain no lava. Desert oases are optional
+and do not overwrite existing ravines.
 Changes to generation algorithms can change maps produced by existing seeds,
 although generation remains deterministic for a given version and options.
 

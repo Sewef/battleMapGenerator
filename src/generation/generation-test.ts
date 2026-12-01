@@ -18,7 +18,7 @@ import {
 import { generateTerrain } from "./generate";
 import { seededRandom } from "./random";
 import { scatterDifficultTerrain } from "./obstacles";
-import { paintNaturalWater } from "./terrain-shaping";
+import { paintLavaBasins, paintLavaFlow, paintNaturalWater, paintVolcanicRelief } from "./terrain-shaping";
 import { validateAndRepairGrid } from "./pipeline";
 import {
   createOwlbearSceneJson,
@@ -56,6 +56,57 @@ for (let index = 0; index < 10; index += 1) {
         grid[y + offsetY]?.[x + offsetX]?.terrain === Terrain.Difficult)).length;
   assert(isolated <= 16, `difficult field: too many isolated cells (${isolated})`);
 }
+
+let lavaElevation = 0;
+let lavaCells = 0;
+let cliffElevation = 0;
+let cliffCells = 0;
+for (let index = 0; index < 24; index += 1) {
+  const seed = `volcanic-field:${index}`;
+  const makeGrid = (): Grid => Array.from({ length: 24 }, () =>
+    Array.from({ length: 36 }, (_, x) => ({
+      terrain: Terrain.Ground, obstacle: Obstacle.None, height: x / 35,
+    })));
+  const lavaCounts = [0, .5, 1, 2].map((weight) => {
+    const grid = makeGrid();
+    paintLavaBasins(grid, 8, weight, seed, seededRandom(seed));
+    if (weight === 1) {
+      for (const tile of grid.flat().filter((tile) => tile.terrain === Terrain.Lava)) {
+        lavaElevation += tile.height ?? 0;
+        lavaCells += 1;
+      }
+    }
+    return grid.flat().filter((tile) => tile.terrain === Terrain.Lava).length;
+  });
+  assert(lavaCounts[0] === 0 && lavaCounts.every((count, position) =>
+    count <= 36 * 24 * .22 && (position === 0 || count >= lavaCounts[position - 1])),
+  `${seed}: lava basins must be bounded and respond to lava weight`);
+  const reliefCounts = [0, .5, 1, 2].map((weight) => {
+    const grid = makeGrid();
+    grid[0][35].terrain = Terrain.Lava;
+    paintVolcanicRelief(grid, 8, weight, seed, seededRandom(seed));
+    assert(grid[0][35].terrain === Terrain.Lava, `${seed}: relief overwrote lava`);
+    if (weight === 1) {
+      for (const tile of grid.flat().filter((tile) => tile.terrain === Terrain.Cliff)) {
+        cliffElevation += tile.height ?? 0;
+        cliffCells += 1;
+      }
+    }
+    return grid.flat().filter((tile) => tile.terrain === Terrain.Cliff).length;
+  });
+  assert(reliefCounts[0] === 0 && reliefCounts.every((count, position) =>
+    position === 0 || count >= reliefCounts[position - 1]),
+  `${seed}: volcanic relief must respond to its weight`);
+  const flow = makeGrid();
+  paintLavaFlow(flow, 1, seededRandom(seed));
+  const flowComponents = exteriorComponents(flow, (tile) => tile.terrain === Terrain.Lava);
+  assert(flowComponents.length === 1 && flowComponents[0].length >= 4,
+    `${seed}: lava flow must form a continuous fissure`);
+}
+assert(lavaCells > 0 && lavaElevation / lavaCells < .45,
+  "volcanic basins should favor low ground");
+assert(cliffCells > 0 && cliffElevation / cliffCells > .75,
+  "volcanic relief should favor high ground");
 
 const fullyBlockedGrid: Grid = Array.from({ length: 5 }, () =>
   Array.from({ length: 5 }, () => ({
@@ -1365,7 +1416,9 @@ function assertExteriorSemantics(
 
   if (mode === "desert-canyon" || mode === "frozen-lake") {
     const water = exteriorComponents(grid, (tile) => tile.terrain === Terrain.Water).flat();
-    assert(water.length > 0, `${label}: missing interior water feature`);
+    if (mode === "frozen-lake") {
+      assert(water.length > 0, `${label}: missing interior water feature`);
+    }
     assert(water.every(({ x, y }) =>
       x > 0 && y > 0 && x < grid[0].length - 1 && y < grid.length - 1),
     `${label}: pond, oasis, or open water leaks off the map edge`);
@@ -1634,6 +1687,12 @@ for (const preset of exteriorSemanticPresets) {
     assert(hasWater.some(Boolean) && hasWater.some((present) => !present),
       "ancient-forest: streams should be optional");
   }
+  if (preset.mode === "desert-canyon") {
+    const hasWater = spatialQualitySamples.map((grid) =>
+      grid.flat().some((tile) => tile.terrain === Terrain.Water));
+    assert(hasWater.some(Boolean) && hasWater.some((present) => !present),
+      "desert-canyon: oases should be optional");
+  }
   if (preset.mode === "highlands") {
     const hasRavine = spatialQualitySamples.map((grid) =>
       grid.flat().some((tile) => tile.terrain === Terrain.Ravine));
@@ -1647,6 +1706,18 @@ for (const preset of exteriorSemanticPresets) {
     const counts = new Set(spatialQualitySamples.map((grid) =>
       exteriorComponents(grid, (tile) => tile.terrain !== Terrain.Water).length));
     assert(counts.size >= 3, "archipelago: island counts should vary across seeds");
+  }
+  if (preset.mode === "volcanic") {
+    const lavaCounts = spatialQualitySamples.map((grid) =>
+      grid.flat().filter((tile) => tile.terrain === Terrain.Lava).length);
+    assert(lavaCounts.some((count) => count === 0) && lavaCounts.some((count) => count > 0),
+      "volcanic: active and cooled landscapes should both occur");
+    assert(Math.max(...lavaCounts) - Math.min(...lavaCounts) > 40,
+      "volcanic: lava coverage should vary across seeds");
+    assert(spatialQualitySamples.some((grid) => {
+      const lava = exteriorComponents(grid, (tile) => tile.terrain === Terrain.Lava).flat();
+      return lava.length > 0 && exteriorEdges(grid, lava).size === 0;
+    }), "volcanic: lava should not always reach the map edge");
   }
 }
 
@@ -1710,6 +1781,17 @@ const compactExteriorRegressionSeeds: Partial<Record<LandscapeMode, string>> = {
   "ancient-ruins": "stress:ancient-ruins:16x12:0",
   city: "stress:city:16x12:0",
 };
+const volcanicPreset = PRESETS.find(({ mode }) => mode === "volcanic");
+assert(volcanicPreset, "missing volcanic preset");
+for (const [width, height] of [[16, 12], [24, 18], [36, 24], [64, 48]]) {
+  for (let index = 0; index < 20; index += 1) {
+    const label = `volcanic:varied:${width}x${height}:${index}`;
+    const grid = generateTerrain({ ...volcanicPreset, width, height, seed: label });
+    assertGrid(grid, label);
+    assertExteriorSemantics(grid, "volcanic", 0, label);
+    generated += 1;
+  }
+}
 const archipelagoPreset = PRESETS.find(({ mode }) => mode === "archipelago");
 assert(archipelagoPreset, "missing archipelago preset");
 for (const [width, height] of [[16, 12], [20, 16], [24, 18], [36, 24], [64, 48]]) {

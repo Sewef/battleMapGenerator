@@ -49,6 +49,10 @@ export function cellDistancesFromWater(grid: Grid): number[][] {
   return cellDistancesFrom(grid, (tile) => tile.terrain === Terrain.Water);
 }
 
+export function cellDistancesFromLava(grid: Grid): number[][] {
+  return cellDistancesFrom(grid, (tile) => tile.terrain === Terrain.Lava);
+}
+
 export function scatterDifficultTerrain(
   grid: Grid,
   target: number,

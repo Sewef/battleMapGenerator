@@ -33,6 +33,104 @@ export function paintNaturalWater(
   }
 }
 
+export function paintLavaBasins(
+  grid: Grid,
+  scale: number,
+  lavaWeight: number,
+  seed: string,
+  random: Random,
+) {
+  if (lavaWeight <= 0) return;
+  const level = .3 + lavaWeight * .09 + (random() - .5) * .12;
+  const field = grid.map((row, y) => row.map((tile, x) => {
+    const warpX = (interpolatedNoise(x, y, scale * 1.4, `${seed}:warp-x`) - .5) * scale;
+    const warpY = (interpolatedNoise(x, y, scale * 1.4, `${seed}:warp-y`) - .5) * scale;
+    const broad = interpolatedNoise(x + warpX, y + warpY, scale * 1.25, `${seed}:basin`);
+    const detail = interpolatedNoise(x + warpX, y + warpY, scale * .45, `${seed}:detail`);
+    return broad * .6 + detail * .2 + (tile.height ?? .5) * .2;
+  }));
+  const sorted = field.flat().sort((first, second) => first - second);
+  const threshold = Math.min(level, sorted[Math.floor(sorted.length * .22)]);
+  for (let y = 0; y < grid.length; y += 1) {
+    for (let x = 0; x < grid[y].length; x += 1) {
+      if (field[y][x] < threshold) grid[y][x].terrain = Terrain.Lava;
+    }
+  }
+}
+
+export function paintLavaFlow(grid: Grid, lavaWeight: number, random: Random) {
+  if (lavaWeight <= 0) return;
+  const directions = [
+    { x: 1, y: 0 }, { x: 0, y: 1 },
+    { x: -1, y: 0 }, { x: 0, y: -1 },
+  ];
+  const width = grid[0].length;
+  const height = grid.length;
+  const sources = grid.flatMap((row, y) => row.flatMap((tile, x) =>
+    tile.terrain === Terrain.Lava ? [{ x, y }] : []));
+  let point = sources.length && random() < .75
+    ? sources[Math.floor(random() * sources.length)]
+    : { x: Math.floor(random() * width), y: Math.floor(random() * height) };
+  let direction = Math.floor(random() * directions.length);
+  const visited = new Set<string>();
+  const length = Math.max(4, Math.round(Math.max(width, height) * (.25 + random() * .65)));
+  for (let step = 0; step < length; step += 1) {
+    const key = `${point.x},${point.y}`;
+    if (visited.has(key) || !grid[point.y]?.[point.x]) break;
+    visited.add(key);
+    grid[point.y][point.x].terrain = Terrain.Lava;
+    if (lavaWeight >= 1 && random() < Math.min(.55, lavaWeight * .25)) {
+      const side = directions[(direction + (random() < .5 ? 1 : 3)) % 4];
+      const neighbor = grid[point.y + side.y]?.[point.x + side.x];
+      if (neighbor) neighbor.terrain = Terrain.Lava;
+    }
+    const choices = [direction, (direction + 1) % 4, (direction + 3) % 4]
+      .map((nextDirection) => {
+        const offset = directions[nextDirection];
+        const next = { x: point.x + offset.x, y: point.y + offset.y };
+        const tile = grid[next.y]?.[next.x];
+        if (!tile || visited.has(`${next.x},${next.y}`)) return undefined;
+        return {
+          next,
+          direction: nextDirection,
+          score: (tile.height ?? .5) * 1.5 +
+            (nextDirection === direction ? 0 : .16) + random() * .45,
+        };
+      })
+      .filter((choice) => choice !== undefined)
+      .sort((first, second) => first.score - second.score);
+    if (!choices.length) break;
+    point = choices[0].next;
+    direction = choices[0].direction;
+  }
+}
+
+export function paintVolcanicRelief(
+  grid: Grid,
+  scale: number,
+  reliefWeight: number,
+  seed: string,
+  random: Random,
+) {
+  if (reliefWeight <= 0) return;
+  const coverage = Math.min(.28, reliefWeight * (.075 + random() * .055));
+  const field = grid.map((row, y) => row.map((tile, x) =>
+    (tile.height ?? .5) * .7 +
+    interpolatedNoise(x, y, scale, `${seed}:volcanic-relief`) * .23 +
+    interpolatedNoise(x, y, scale * .4, `${seed}:volcanic-rock`) * .07));
+  const sorted = field.flat().sort((first, second) => first - second);
+  const threshold = sorted[Math.floor((sorted.length - 1) * (1 - coverage))];
+  for (let y = 0; y < grid.length; y += 1) {
+    for (let x = 0; x < grid[y].length; x += 1) {
+      const tile = grid[y][x];
+      if (field[y][x] > threshold &&
+        (tile.terrain === Terrain.Ground || tile.terrain === Terrain.Difficult)) {
+        tile.terrain = Terrain.Cliff;
+      }
+    }
+  }
+}
+
 export interface TerrainMorphologyOptions {
   passes?: number;
   replacement?: TerrainKind;
@@ -196,30 +294,5 @@ export function addBiomeLandmark(
       paintTerrainDisk(grid, center, 1, Terrain.Water, new Set([Terrain.Ice]));
     }
     return;
-  }
-  if (mode === "volcanic" && options.waterWeight > 0 && random() < .72) {
-    const center = landmarkCenter(grid, random, ground, 5);
-    if (!center) return;
-    paintTerrainDisk(grid, center, 2, Terrain.Difficult, ground);
-    const directions = [
-      { x: 1, y: 0 },
-      { x: -1, y: 0 },
-      { x: 0, y: 1 },
-      { x: 0, y: -1 },
-    ];
-    const first = directions[Math.floor(random() * directions.length)];
-    const turns = first.x
-      ? [{ x: 0, y: 1 }, { x: 0, y: -1 }]
-      : [{ x: 1, y: 0 }, { x: -1, y: 0 }];
-    const second = turns[Math.floor(random() * turns.length)];
-    for (const offset of [{ x: 0, y: 0 }, first, second]) {
-      const tile = grid[center.y + offset.y]?.[center.x + offset.x];
-      if (
-        tile && !tileSurface(tile) &&
-        (tile.terrain === Terrain.Ground || tile.terrain === Terrain.Difficult)
-      ) {
-        tile.terrain = Terrain.Lava;
-      }
-    }
   }
 }

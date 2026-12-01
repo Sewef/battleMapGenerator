@@ -5,7 +5,7 @@ export const DEFAULT_PRESET_ID = "house";
 export const PRESETS: Preset[] = [
   {
     id: "desert-canyon", name: "Desert canyon",
-    description: "Dry ravines, mesas, an oasis, and a winding trail.",
+    description: "Dry ravines, mesas, occasional oases, and winding trails.",
     width: 36, height: 24, seed: "", scale: 7, mode: "desert-canyon",
     waterWeight: .6, difficultWeight: 1, reliefWeight: 1.3,
     rockRatio: .055, treeRatio: .005, buildingCount: 1,
@@ -116,7 +116,7 @@ export const PRESETS: Preset[] = [
   {
     id: "volcanic",
     name: "Volcanic wastes",
-    description: "Lava lakes and flows, ash fields, and broken ridges.",
+    description: "Lava basins, cooled flows, ash fields, and volcanic high ground.",
     width: 36, height: 24, seed: "", scale: 7, mode: "volcanic",
     waterWeight: 1, difficultWeight: 1, reliefWeight: 1,
     rockRatio: 0.07, treeRatio: 0, buildingCount: 0,

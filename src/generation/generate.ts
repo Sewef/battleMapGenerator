@@ -26,8 +26,9 @@ import {
   shortestRegionPath,
   shuffled,
 } from "./region-map";
-import { addBiomeLandmark, morphTerrainMass, paintNaturalWater } from "./terrain-shaping";
+import { addBiomeLandmark, morphTerrainMass, paintLavaBasins, paintLavaFlow, paintNaturalWater, paintVolcanicRelief } from "./terrain-shaping";
 import {
+  cellDistancesFromLava,
   cellDistancesFromWater,
   placeBuildings,
   placeTrees,
@@ -1044,19 +1045,26 @@ function generateTerrainAttempt(options: TerrainOptions) {
       seededRandom(`${seed}:mesa-shape`),
       { preferHighGround: true },
     );
-    const oasis = selectConnectedRegions(
-      map, Math.round(total * .025 * options.waterWeight), canyonRandom,
-      (region) => !mesa.has(region) && !boundary.has(region),
-      undefined,
-      preferInlandLowland,
-    );
-    paintRegions(grid, map, oasis, Terrain.Water);
-    morphTerrainMass(
-      grid,
-      Terrain.Water,
-      seededRandom(`${seed}:oasis-shape`),
-      { preserveMapEdge: true },
-    );
+    if (options.waterWeight > 0 &&
+      seededRandom(`${seed}:oasis-presence`)() < Math.min(.85, .3 + options.waterWeight * .4)) {
+      const oasis = selectConnectedRegions(
+        map, Math.round(total * .025 * options.waterWeight), canyonRandom,
+        (region) => !mesa.has(region) && !ravine.includes(region) && !boundary.has(region),
+        undefined,
+        preferInlandLowland,
+      );
+      for (const region of oasis) {
+        for (const { x, y } of map.cells[region]) {
+          if (grid[y][x].terrain === Terrain.Ground) grid[y][x].terrain = Terrain.Water;
+        }
+      }
+      morphTerrainMass(
+        grid,
+        Terrain.Water,
+        seededRandom(`${seed}:oasis-shape`),
+        { preserveMapEdge: true },
+      );
+    }
     scatterDifficultTerrain(
       grid, Math.round(total * .14 * options.difficultWeight),
       cellDistancesFromWater(grid), seededRandom(`${seed}:desert-scree`),
@@ -1339,108 +1347,28 @@ function generateTerrainAttempt(options: TerrainOptions) {
   if (options.mode === "volcanic") {
     const volcanicRandom = seededRandom(`${seed}:volcanic`);
     const morphology = volcanicRandom();
-    const hasRiver = morphology >= .27;
-    const hasLake = morphology < .68 || morphology > .86;
-    let lavaPath: Point[] = [];
-    let lavaRiverCells: Point[] = [];
-
+    const hasRiver = morphology >= .25 && morphology < .9;
+    const hasLake = morphology < .63;
+    if (hasLake) {
+      paintLavaBasins(grid, options.scale, options.waterWeight, seed,
+        seededRandom(`${seed}:lava-basins`));
+    }
     if (hasRiver && options.waterWeight > 0) {
-      lavaPath = meanderingCrossing(
-        grid,
-        volcanicRandom() > .5,
-        seededRandom(`${seed}:lava-river`),
-        [0, Math.max(0, Math.round(options.waterWeight))],
-        () => Terrain.Lava,
-        false,
-        .55,
-      );
-      lavaRiverCells = grid.flatMap((row, y) =>
-        row.flatMap((tile, x) => tile.terrain === Terrain.Lava ? [{ x, y }] : [])
-      );
-    }
-    if (hasLake && options.waterWeight > 0) {
-      const visiblePath = lavaPath.filter(({ x, y }) =>
-        x >= 0 && x < width && y >= 0 && y < height,
-      );
-      const preferred = visiblePath.length
-        ? [map.cellRegion[
-          visiblePath[Math.floor(visiblePath.length / 2)].y
-        ][visiblePath[Math.floor(visiblePath.length / 2)].x]]
-        : undefined;
-      const lavaLake = selectConnectedRegions(
-        map,
-        Math.round(total * (.08 + volcanicRandom() * .07) * options.waterWeight),
-        seededRandom(`${seed}:lava-lake`),
-        () => true,
-        preferred,
-        preferLowland,
-      );
-      paintRegions(grid, map, lavaLake, Terrain.Lava);
-      morphTerrainMass(
-        grid,
-        Terrain.Lava,
-        seededRandom(`${seed}:lava-lake-shape`),
-      );
-      // Morphing the lake also sees the narrow river as an exposed boundary.
-      // Restore its complete painted mask (including orthogonal connectors
-      // between diagonal centerline steps) so the flow stays uninterrupted.
-      for (const point of lavaRiverCells) {
-        grid[point.y][point.x].terrain = Terrain.Lava;
+      paintLavaFlow(grid, options.waterWeight, seededRandom(`${seed}:lava-flow`));
+      if (volcanicRandom() < .35) {
+        paintLavaFlow(grid, options.waterWeight, seededRandom(`${seed}:lava-branch`));
       }
-    }
-    if (options.waterWeight > 0 && volcanicRandom() < .55) {
-      addLiquidTributary(
-        grid,
-        Terrain.Lava,
-        seededRandom(`${seed}:lava-tributary`),
-      );
     }
 
     scatterDifficultTerrain(
       grid,
-      Math.round(total * (.18 + volcanicRandom() * .08) * options.difficultWeight),
-      grid.map((row) => row.map(() => Infinity)),
+      Math.round(total * (.26 + volcanicRandom() * .1) * options.difficultWeight),
+      cellDistancesFromLava(grid),
       seededRandom(`${seed}:ash-fields`),
     );
 
-    const ridgeRandom = seededRandom(`${seed}:volcanic-ridge`);
-    const ridgeStart = preferredRegion(
-      map.centers.map((_, region) => region),
-      preferHighland,
-      ridgeRandom,
-    ) ?? 0;
-    const ridgeDistances = distanceFromRegions(map, new Set([ridgeStart]));
-    const ridgeEnds = ridgeDistances
-      .map((distance, region) => ({ distance, region }))
-      .filter(({ distance }) => distance >= 3 && distance <= 6);
-    if (ridgeEnds.length && options.reliefWeight > 0) {
-      const ridgeEnd = ridgeEnds[Math.floor(ridgeRandom() * ridgeEnds.length)].region;
-      drawRegionPath(
-        grid,
-        map,
-        shortestRegionPath(
-          map, ridgeStart, ridgeEnd, ridgeRandom, () => true, preferHighland,
-        ),
-        Terrain.Cliff,
-        Math.max(0, Math.round(options.reliefWeight) - 1),
-      );
-      morphTerrainMass(
-        grid,
-        Terrain.Cliff,
-        seededRandom(`${seed}:volcanic-ridge-ground-shape`),
-        { passes: 1, preferHighGround: true },
-      );
-      morphTerrainMass(
-        grid,
-        Terrain.Cliff,
-        seededRandom(`${seed}:volcanic-ridge-ash-shape`),
-        {
-          passes: 1,
-          replacement: Terrain.Difficult,
-          preferHighGround: true,
-        },
-      );
-    }
+    paintVolcanicRelief(grid, options.scale, options.reliefWeight, seed,
+      seededRandom(`${seed}:volcanic-relief`));
   }
 
   if (options.mode === "city") {
