@@ -41,20 +41,40 @@ browser image materialization remain in `rendering/tileset-assets.ts`.
 - `region-map.ts`: Voronoi region graph construction, selection, traversal,
   and rasterized paths.
 - `terrain-shaping.ts`: local morphology and optional biome landmarks.
+- `badlands.ts`: adaptation of an erosion-simulated heightmap to playable
+  badlands and drainage-biased rough ground.
 - `pipeline.ts`: shared generation passes, validation, and repairs.
 - `obstacles.ts`: placement of buildings, vegetation, rocks, and related
   distance fields.
 - `special-biomes.ts`, `city.ts`, `interior.ts`, `ship-deck.ts`: specialized
   generators whose rules do not belong in the shared pipeline.
 
-The height field combines three seeded Simplex noise scales. Voronoi regions
+Most height fields combine three seeded Simplex noise scales. Badlands instead
+use the canyon erosion core adapted from
+[`realistic-terrain-js`](https://github.com/KingPaic/realistic-terrain-js)
+(revision `87eee2b0100b6c8bb86955b2750a839e9c067029`, MIT); its license is
+distributed at `licenses/realistic-terrain-js.txt`. The synchronous 64×64
+simulation is sampled in a seeded, rotated window, normalized to tile heights,
+and converted into a bounded cliff footprint (at most 18%). Tiny fragments
+are removed, and simulated drainage favors traversable rough ground rather
+than forced map-spanning ravines. The engine is locally adapted as an ES
+module without its original global export.
+Voronoi regions
 still use `d3-delaunay`; Simplex is a terrain noise source, not a topology or
 erosion simulator. Countryside water combines a seeded multi-scale field with
 height, favoring low ground while allowing pools to be absent, form in several
 places, or extend beyond the map. Its coverage is capped at 25% to leave room
 for other features. Coastlines can face any map edge; their outlines are eroded
 and shore widths vary coherently along the water instead of per-cell scatter.
-roads in countryside, coast, and highlands and streams in ancient forests are
+River, coastal and wetland water, larger island, lake, mesa, and mountain
+boundaries are additionally reshaped at tile scale using a seeded coherent
+field and local height. Each
+edit preserves the local connectivity of both sides, the map edge, and other
+terrain, so the region graph supplies the large-scale layout without imposing
+its polygonal outline. Rivers and forest streams retain their edge crossings
+and connected channels while their banks are reshaped. Island shaping only
+adds land so that small islands do not lose their usable interiors.
+Roads in countryside, coast, and highlands and streams in ancient forests are
 optional. Other biome recipes may still impose characteristic features.
 The optional `roadDensity` setting scales road and trail probability in natural
 biomes and defaults to 1 for older callers. Zero disables those routes, but
@@ -69,7 +89,8 @@ flows; zero disables lava. Connectivity repairs can reduce the final coverage.
 Desert oases are optional and do not overwrite existing ravines.
 Highland cliffs follow smoothed high ground, with small isolated fragments
 removed and scree favored near the cliff base. Mountain passes can run on
-either axis, with their optional road following the passage.
+either axis, with their optional road following the passage; their opposing
+cliff masses leave most of the default-size map available for play.
 Changes to generation algorithms can change maps produced by existing seeds,
 although generation remains deterministic for a given version and options.
 

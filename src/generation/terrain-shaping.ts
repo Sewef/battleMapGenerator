@@ -195,6 +195,101 @@ export interface TerrainMorphologyOptions {
 }
 
 /**
+ * Rounds region boundaries and adds coherent coves and shoulders without
+ * joining or splitting either side of the boundary.
+ */
+export function naturalizeTerrainBoundary(
+  grid: Grid,
+  terrain: TerrainKind,
+  replacement: TerrainKind,
+  seed: string,
+  options: { preferHighGround?: boolean; expandOnly?: boolean } = {},
+) {
+  const width = grid[0].length;
+  const height = grid.length;
+  const offsets = [-2, -1, 0, 1, 2];
+  const directions = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  const boundarySeed = `${seed}:boundary`;
+
+  // Conservatively require cardinal connectivity on both sides after a flip.
+  const isSimplePoint = (x: number, y: number, target: boolean) => {
+    if (!directions.some(([dx, dy]) =>
+      (grid[y + dy]?.[x + dx]?.terrain === terrain) === target)) return false;
+    const remaining = new Set<number>();
+    for (let dy = -1; dy <= 1; dy += 1) {
+      for (let dx = -1; dx <= 1; dx += 1) {
+        if (!dx && !dy) continue;
+        const tile = grid[y + dy]?.[x + dx];
+        if (tile && (tile.terrain === terrain) === target) {
+          remaining.add((dy + 1) * 3 + dx + 1);
+        }
+      }
+    }
+    if (!remaining.size) return false;
+    const first = remaining.values().next().value;
+    if (first === undefined) return false;
+    const queue = [first];
+    remaining.delete(first);
+    for (let index = 0; index < queue.length; index += 1) {
+      const current = queue[index];
+      const cx = current % 3;
+      const cy = Math.floor(current / 3);
+      for (const [dx, dy] of directions) {
+        const nx = cx + dx;
+        const ny = cy + dy;
+        if (nx < 0 || nx > 2 || ny < 0 || ny > 2) continue;
+        const next = ny * 3 + nx;
+        if (remaining.delete(next)) queue.push(next);
+      }
+    }
+    return remaining.size === 0;
+  };
+
+  for (let pass = 0; pass < 2; pass += 1) {
+    const candidates: Array<{ x: number; y: number; score: number }> = [];
+    for (let y = 1; y < height - 1; y += 1) {
+      for (let x = 1; x < width - 1; x += 1) {
+        const tile = grid[y][x];
+        if (tile.terrain !== terrain && tile.terrain !== replacement) continue;
+        const current = tile.terrain === terrain;
+        if (options.expandOnly && current) continue;
+        if (!directions.some(([dx, dy]) =>
+          (grid[y + dy][x + dx].terrain === terrain) !== current)) continue;
+        let mass = 0;
+        let total = 0;
+        let heightSum = 0;
+        for (const dy of offsets) {
+          for (const dx of offsets) {
+            const neighbor = grid[y + dy]?.[x + dx];
+            if (!neighbor) continue;
+            const weight = (3 - Math.abs(dx)) * (3 - Math.abs(dy));
+            mass += Number(neighbor.terrain === terrain) * weight;
+            heightSum += (neighbor.height ?? .5) * weight;
+            total += weight;
+          }
+        }
+        const heightBias = ((tile.height ?? .5) - heightSum / total) *
+          (options.preferHighGround ? 1 : -1);
+        const score = mass / total - .5 +
+          (interpolatedNoise(x, y, 4.5, boundarySeed) - .5) * .8 +
+          heightBias * .3;
+        if ((tile.terrain === terrain) !== (score > 0)) candidates.push({ x, y, score });
+      }
+    }
+    candidates.sort((a, b) => Math.abs(b.score) - Math.abs(a.score));
+    for (const { x, y, score } of candidates) {
+      const tile = grid[y][x];
+      const current = tile.terrain === terrain;
+      if (current === (score > 0)) continue;
+      if (!directions.some(([dx, dy]) =>
+        (grid[y + dy][x + dx].terrain === terrain) !== current)) continue;
+      if (!isSimplePoint(x, y, true) || !isSimplePoint(x, y, false)) continue;
+      tile.terrain = current ? replacement : terrain;
+    }
+  }
+}
+
+/**
  * Breaks the shared Voronoi silhouette after region selection. Large features
  * keep their topology, while their boundary follows the multi-scale height
  * field and acquires irregular shoulders and small promontories.
@@ -312,25 +407,6 @@ export function addBiomeLandmark(
   random: Random,
 ) {
   const { mode } = options;
-  const ground = new Set<TerrainKind>([Terrain.Ground, Terrain.Difficult]);
-  if (
-    mode === "badlands" &&
-    options.reliefWeight > 0 &&
-    random() < .62
-  ) {
-    const center = landmarkCenter(grid, random, ground, 5);
-    if (center) {
-      paintTerrainDisk(
-        grid,
-        center,
-        2,
-        Terrain.Cliff,
-        ground,
-        { x: random() > .5 ? 1 : -1, y: 0 },
-      );
-    }
-    return;
-  }
   if (mode === "wetlands" && random() < .66) {
     const center = landmarkCenter(grid, random, new Set([Terrain.Water]), 4);
     if (center) {

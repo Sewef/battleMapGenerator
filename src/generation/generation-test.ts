@@ -16,9 +16,10 @@ import {
   type TerrainKind,
 } from "../domain/map";
 import { generateTerrain } from "./generate";
+import { shapeBadlands } from "./badlands";
 import { seededRandom } from "./random";
 import { cellDistancesFromCliffs, cellDistancesFromWater, scatterDifficultTerrain } from "./obstacles";
-import { morphTerrainMass, paintHeightFieldRelief, paintLavaBasins, paintLavaFlow, paintNaturalWater } from "./terrain-shaping";
+import { morphTerrainMass, naturalizeTerrainBoundary, paintHeightFieldRelief, paintLavaBasins, paintLavaFlow, paintNaturalWater } from "./terrain-shaping";
 import { assignHeightField, validateAndRepairGrid } from "./pipeline";
 import {
   createOwlbearSceneJson,
@@ -74,6 +75,59 @@ assert(erodedBoundary.every((row, y) => row.every((tile, x) =>
   (x !== 0 && y !== 0 && x !== row.length - 1 && y !== erodedBoundary.length - 1) ||
     tile.terrain === (y < 8 ? Terrain.Cliff : Terrain.Ground))),
 "mountain boundary: erosion must preserve map edges");
+
+const makeNaturalBoundary = (): Grid => Array.from({ length: 24 }, (_, y) =>
+  Array.from({ length: 36 }, (_, x) => ({
+    terrain: x === 18 && y === 10 ? Terrain.Lava
+      : y < 10 ? Terrain.Water : Terrain.Ground,
+    obstacle: Obstacle.None,
+    height: y / 23,
+  })));
+const naturalBoundary = makeNaturalBoundary();
+const duplicateNaturalBoundary = makeNaturalBoundary();
+const alternateNaturalBoundary = makeNaturalBoundary();
+naturalizeTerrainBoundary(naturalBoundary, Terrain.Water, Terrain.Ground, "natural-boundary");
+naturalizeTerrainBoundary(duplicateNaturalBoundary, Terrain.Water, Terrain.Ground, "natural-boundary");
+naturalizeTerrainBoundary(alternateNaturalBoundary, Terrain.Water, Terrain.Ground, "other-boundary");
+assert(JSON.stringify(naturalBoundary) === JSON.stringify(duplicateNaturalBoundary) &&
+  JSON.stringify(naturalBoundary) !== JSON.stringify(alternateNaturalBoundary),
+"natural boundary: shape must be deterministic and vary with the seed");
+assert(naturalBoundary[10][18].terrain === Terrain.Lava &&
+  naturalBoundary.every((row, y) => row.every((tile, x) =>
+    (x !== 0 && y !== 0 && x !== row.length - 1 && y !== naturalBoundary.length - 1) ||
+      tile.terrain === (y < 10 ? Terrain.Water : Terrain.Ground))),
+"natural boundary: map edges and other terrain must be preserved");
+const boundaryChanges = naturalBoundary.flatMap((row, y) => row.map((tile, x) =>
+  Number(tile.terrain !== makeBoundaryReference(x, y)))).reduce((sum, changed) => sum + changed, 0);
+assert(boundaryChanges >= 8 && boundaryChanges <= 100,
+  `natural boundary: expected bounded irregularity, got ${boundaryChanges} changed cells`);
+assert(exteriorComponents(naturalBoundary, (tile) => tile.terrain === Terrain.Water).length === 1 &&
+  exteriorComponents(naturalBoundary, (tile) => tile.terrain !== Terrain.Water).length === 1,
+"natural boundary: shaping must preserve connected terrain and water");
+const expandingBoundary = makeNaturalBoundary();
+naturalizeTerrainBoundary(expandingBoundary, Terrain.Ground, Terrain.Water, "island-boundary",
+  { preferHighGround: true, expandOnly: true });
+assert(expandingBoundary.every((row, y) => row.every((tile, x) =>
+  makeBoundaryReference(x, y) !== Terrain.Ground || tile.terrain === Terrain.Ground)),
+"natural boundary: expanding an island must not remove usable land");
+
+function makeBoundaryReference(x: number, y: number): TerrainKind {
+  return x === 18 && y === 10 ? Terrain.Lava : y < 10 ? Terrain.Water : Terrain.Ground;
+}
+
+for (let index = 0; index < 12; index += 1) {
+  const grid: Grid = Array.from({ length: 20 }, (_, y) =>
+    Array.from({ length: 30 }, (_, x) => ({
+      terrain: (y >= 5 && y <= 13 && (x >= 3 && x <= 8 || x >= 18 && x <= 24)) ||
+        (y === 9 && x >= 9 && x <= 17) || (x === 15 && y === 3)
+        ? Terrain.Water : Terrain.Ground,
+      obstacle: Obstacle.None,
+    })));
+  naturalizeTerrainBoundary(grid, Terrain.Water, Terrain.Ground, `narrow-channel:${index}`);
+  assert(exteriorComponents(grid, (tile) => tile.terrain === Terrain.Water).length === 2 &&
+    exteriorComponents(grid, (tile) => tile.terrain !== Terrain.Water).length === 1,
+  `natural boundary: seed ${index} changed the connectivity of a narrow channel or isolated pool`);
+}
 
 let pondHeight = 0;
 let pondCells = 0;
@@ -1711,6 +1765,66 @@ const riverWander = Array.from({ length: 32 }, (_, index) => {
 });
 assert(riverWander.some((distance) => distance >= 4),
   "river: some watercourses should meander away from their entry point");
+const mountainPreset = PRESETS.find(({ mode }) => mode === "mountain-pass");
+assert(mountainPreset, "missing mountain-pass preset");
+const mountainCoverage = Array.from({ length: 16 }, (_, index) => {
+  const grid = generateTerrain({
+    ...mountainPreset, buildingCount: 0, treeRatio: 0, rockRatio: 0, roadDensity: 0,
+    seed: `mountain-coverage:${index}`,
+  });
+  return grid.flat().filter((tile) => tile.terrain === Terrain.Cliff).length /
+    (grid.length * grid[0].length);
+});
+assert(mountainCoverage.every((coverage) => coverage > .15 && coverage < .45) &&
+  mountainCoverage.reduce((sum, coverage) => sum + coverage, 0) / mountainCoverage.length < .38,
+"mountain-pass: cliff masses should leave most of the default map open for play");
+const badlandsPreset = PRESETS.find(({ mode }) => mode === "badlands");
+assert(badlandsPreset, "missing badlands preset");
+const badlandsShapes = new Set<string>();
+for (const [width, height] of [[8, 8], [16, 12], [36, 24], [64, 48]]) {
+  for (let index = 0; index < 4; index += 1) {
+    const seed = `eroded-badlands:${width}x${height}:${index}`;
+    const makeGrid = (): Grid => Array.from({ length: height }, () =>
+      Array.from({ length: width }, () => ({ terrain: Terrain.Ground, obstacle: Obstacle.None })));
+    const shapes = [0, .75, 1.5, 2].map((weight) => {
+      const grid = makeGrid();
+      const drainage = shapeBadlands(grid, badlandsPreset.scale, weight, seed);
+      assert(drainage.some((row) => row.some((distance) => distance === 0)),
+        `${seed}: missing simulated drainage`);
+      assert(grid.flat().every((tile) =>
+        Number.isFinite(tile.height) && tile.height! >= 0 && tile.height! <= 1),
+      `${seed}: invalid eroded height`);
+      const cliffCount = grid.flat().filter((tile) => tile.terrain === Terrain.Cliff).length;
+      assert(cliffCount <= Math.floor(width * height * Math.min(.18, .09 * weight)),
+        `${seed}: cliff budget exceeded`);
+      return { grid, cliffCount };
+    });
+    assert(shapes[0].cliffCount === 0 &&
+      shapes.every((shape, position) => position === 0 ||
+        shape.cliffCount >= shapes[position - 1].cliffCount),
+    `${seed}: cliff footprint must increase with relief weight`);
+    const duplicate = makeGrid();
+    shapeBadlands(duplicate, badlandsPreset.scale, 1.5, seed);
+    assert(JSON.stringify(duplicate) === JSON.stringify(shapes[2].grid),
+      `${seed}: eroded terrain is not deterministic`);
+    if (width === 36) badlandsShapes.add(JSON.stringify(shapes[2].grid));
+
+    const map = generateTerrain({
+      ...badlandsPreset, width, height, seed,
+      buildingCount: 0, treeRatio: 0, rockRatio: 0, roadDensity: 0,
+    });
+    assertGrid(map, seed);
+    assertExteriorSemantics(map, "badlands", 0, seed);
+    assert(map.flat().every((tile) => tile.terrain !== Terrain.Ravine &&
+      tileSurface(tile) !== Terrain.Road),
+    `${seed}: artificial ravine or unwanted road`);
+    assert(map.flat().filter((tile) => tile.terrain === Terrain.Cliff).length <=
+      Math.floor(width * height * .135),
+    `${seed}: final cliffs exceed the playable footprint`);
+    generated += 1;
+  }
+}
+assert(badlandsShapes.size === 4, "badlands: different seeds must produce different eroded landscapes");
 for (const preset of exteriorSemanticPresets) {
   const spatialQualitySamples: Grid[] = [];
   for (let index = 0; index < 32; index += 1) {

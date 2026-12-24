@@ -14,7 +14,7 @@ type TilePredicate = (
   y: number,
 ) => boolean;
 
-function cellDistancesFrom(
+export function cellDistancesFrom(
   grid: Grid,
   predicate: TilePredicate,
 ): number[][] {

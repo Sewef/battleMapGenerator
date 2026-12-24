@@ -11,6 +11,7 @@ import {
   type Tile,
 } from "../domain/map";
 import { seededRandom } from "./random";
+import { shapeBadlands } from "./badlands";
 import type { Point, Random } from "./types";
 import {
   boundaryRegions,
@@ -23,7 +24,7 @@ import {
   selectConnectedRegions,
   shuffled,
 } from "./region-map";
-import { addBiomeLandmark, morphTerrainMass, paintHeightFieldRelief, paintLavaBasins, paintLavaFlow, paintNaturalWater } from "./terrain-shaping";
+import { addBiomeLandmark, morphTerrainMass, naturalizeTerrainBoundary, paintHeightFieldRelief, paintLavaBasins, paintLavaFlow, paintNaturalWater } from "./terrain-shaping";
 import {
   cellDistancesFromCliffs,
   cellDistancesFromLava,
@@ -928,7 +929,10 @@ function generateTerrainAttempt(options: TerrainOptions) {
   const roadRandom = seededRandom(`${seed}:road-density`);
   const includeRoad = (chance: number) => roadRandom() < Math.min(1, chance * roadDensity);
   const map = buildRegionMap(width, height, options.scale, seededRandom(`${seed}:mesh`));
-  assignHeightField(grid, options.mode, seed);
+  const badlandsDrainage = options.mode === "badlands"
+    ? shapeBadlands(grid, options.scale, options.reliefWeight, seed)
+    : undefined;
+  if (options.mode !== "badlands") assignHeightField(grid, options.mode, seed);
   const regionHeights = map.cells.map((_, region) => regionHeight(grid, map, region));
   const preferLowland = (region: number) => 1 - regionHeights[region];
   const preferHighland = (region: number) => regionHeights[region];
@@ -976,6 +980,7 @@ function generateTerrainAttempt(options: TerrainOptions) {
           seededRandom(`${seed}:river-tributary`),
         );
       }
+      naturalizeTerrainBoundary(grid, Terrain.Water, Terrain.Ground, `${seed}:river-bank`);
     }
     paintShore(grid, seededRandom(`${seed}:river-shore`), 2);
     if (includeRoad(1)) {
@@ -1007,6 +1012,7 @@ function generateTerrainAttempt(options: TerrainOptions) {
       seededRandom(`${seed}:coast-shape`),
       { passes: 3, preserveMapEdge: true, boundaryErosion: .35 },
     );
+    naturalizeTerrainBoundary(grid, Terrain.Water, Terrain.Ground, `${seed}:coast-bank`);
     ensureSingleCoastalSea(grid);
     paintShore(grid, seededRandom(`${seed}:coast-shore`), 3);
     if (includeRoad(.6)) {
@@ -1046,6 +1052,8 @@ function generateTerrainAttempt(options: TerrainOptions) {
       seededRandom(`${seed}:mesa-shape`),
       { preferHighGround: true },
     );
+    naturalizeTerrainBoundary(grid, Terrain.Cliff, Terrain.Ground, `${seed}:mesa-boundary`,
+      { preferHighGround: true });
     if (options.waterWeight > 0 &&
       seededRandom(`${seed}:oasis-presence`)() < Math.min(.85, .3 + options.waterWeight * .4)) {
       const oasis = selectConnectedRegions(
@@ -1065,6 +1073,7 @@ function generateTerrainAttempt(options: TerrainOptions) {
         seededRandom(`${seed}:oasis-shape`),
         { preserveMapEdge: true },
       );
+      naturalizeTerrainBoundary(grid, Terrain.Water, Terrain.Ground, `${seed}:oasis-bank`);
     }
     scatterDifficultTerrain(
       grid, Math.round(total * .14 * options.difficultWeight),
@@ -1091,6 +1100,7 @@ function generateTerrainAttempt(options: TerrainOptions) {
           seededRandom(`${seed}:forest-tributary`),
         );
       }
+      naturalizeTerrainBoundary(grid, Terrain.Water, Terrain.Ground, `${seed}:forest-bank`);
     }
     scatterDifficultTerrain(
       grid, Math.round(total * .2 * options.difficultWeight),
@@ -1128,26 +1138,17 @@ function generateTerrainAttempt(options: TerrainOptions) {
       seededRandom(`${seed}:open-water-shape`),
       { replacement: Terrain.Ice, preserveMapEdge: true },
     );
+    naturalizeTerrainBoundary(grid, Terrain.Ice, Terrain.Ground, `${seed}:lake-bank`);
     scatterDifficultTerrain(
       grid, Math.round(total * .16 * options.difficultWeight),
       cellDistancesFromWater(grid), seededRandom(`${seed}:snowdrifts`),
     );
   }
 
-  if (options.mode === "badlands") {
-    const badlandsRandom = seededRandom(`${seed}:badlands`);
-    for (let index = 0; index < Math.round(options.reliefWeight * 2); index += 1) {
-      const path = pathAcrossMap(
-        map, width, height, badlandsRandom() > .5,
-        seededRandom(`${seed}:badlands-ridge:${index}`),
-        () => true,
-        index % 2 ? preferLowland : preferHighland,
-      );
-      drawRegionPath(grid, map, path, index % 2 ? Terrain.Ravine : Terrain.Cliff, 0);
-    }
+  if (badlandsDrainage) {
     scatterDifficultTerrain(
       grid, Math.round(total * .22 * options.difficultWeight),
-      grid.map((row) => row.map(() => Infinity)),
+      badlandsDrainage,
       seededRandom(`${seed}:badlands-floor`),
     );
   }
@@ -1235,6 +1236,8 @@ function generateTerrainAttempt(options: TerrainOptions) {
         }
       }
     }
+    naturalizeTerrainBoundary(grid, Terrain.Ground, Terrain.Water, `${seed}:island-bank`,
+      { preferHighGround: true, expandOnly: true });
     paintShore(grid, seededRandom(`${seed}:island-beaches`), 2);
     }
   }
@@ -1243,12 +1246,12 @@ function generateTerrainAttempt(options: TerrainOptions) {
     const passRandom = seededRandom(`${seed}:mountain-pass`);
     const horizontalPass = passRandom() < .5;
     const leftMass = selectConnectedRegions(
-      map, Math.round(total * .22 * options.reliefWeight), passRandom,
+      map, Math.round(total * .11 * options.reliefWeight), passRandom,
       () => true, edgeRegions(map, width, height, horizontalPass ? "top" : "left"),
       preferHighland,
     );
     const rightMass = selectConnectedRegions(
-      map, Math.round(total * .22 * options.reliefWeight), passRandom,
+      map, Math.round(total * .11 * options.reliefWeight), passRandom,
       (region) => !leftMass.has(region), edgeRegions(map, width, height, horizontalPass ? "bottom" : "right"),
       preferHighland,
     );
@@ -1260,6 +1263,8 @@ function generateTerrainAttempt(options: TerrainOptions) {
       seededRandom(`${seed}:mountain-mass-shape`),
       { passes: 3, preserveMapEdge: true, preferHighGround: true, boundaryErosion: .4 },
     );
+    naturalizeTerrainBoundary(grid, Terrain.Cliff, Terrain.Ground, `${seed}:mountain-boundary`,
+      { preferHighGround: true });
     scatterDifficultTerrain(
       grid, Math.round(total * .12 * options.difficultWeight),
       cellDistancesFromCliffs(grid),
@@ -1328,6 +1333,7 @@ function generateTerrainAttempt(options: TerrainOptions) {
         seededRandom(`${seed}:wetland-tributary`),
       );
     }
+    naturalizeTerrainBoundary(grid, Terrain.Water, Terrain.Ground, `${seed}:wetland-bank`);
     const wetlandDistance = cellDistancesFromWater(grid);
     scatterDifficultTerrain(
       grid,
